@@ -110,13 +110,14 @@ object BackupCodec {
             if (bagObj != null) {
                 val keys = bagObj.keys()
                 while (keys.hasNext()) {
-                    val k = keys.next()
-                    val count = bagObj.optInt(k, 0)
-                    if (count > 0) bagMap[k] = count
+                    val rawKey = keys.next()
+                    val k = SessionWalletSnapshot.itemKey(rawKey)
+                    val count = bagObj.optLong(rawKey, 0L).coerceIn(0L, SessionWalletSnapshot.MAX_ITEM_STACK.toLong()).toInt()
+                    if (k.isNotEmpty() && count > 0) bagMap[k] = count
                 }
             }
             BackupWalletSnapshot(
-                pokeDollars = wObj.optInt("pokeDollars", 0).coerceAtLeast(0),
+                pokeDollars = wObj.optLong("pokeDollars", 0L).coerceIn(0L, SessionWalletSnapshot.MAX_DOLLARS.toLong()).toInt(),
                 bag = bagMap,
                 gmInfiniteMoney = wObj.optBoolean("gmInfiniteMoney", false)
             )

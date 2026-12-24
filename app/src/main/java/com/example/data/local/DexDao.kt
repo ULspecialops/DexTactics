@@ -218,10 +218,10 @@ interface DexDao {
     @Query("SELECT * FROM ttrpg_pins ORDER BY regionId ASC, id ASC")
     fun observeAllTtrpgPins(): Flow<List<TtrpgPinEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @androidx.room.Upsert
     suspend fun upsertTtrpgWorld(world: TtrpgWorldEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @androidx.room.Upsert
     suspend fun upsertTtrpgRegions(regions: List<TtrpgRegionEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -417,7 +417,7 @@ interface DexDao {
     @Query("SELECT * FROM nuzlocke_runs ORDER BY updatedAt DESC")
     fun observeNuzlockeRuns(): Flow<List<NuzlockeRunEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @androidx.room.Upsert
     suspend fun upsertNuzlockeRun(run: NuzlockeRunEntity)
 
     @Query("DELETE FROM nuzlocke_runs WHERE id = :runId")

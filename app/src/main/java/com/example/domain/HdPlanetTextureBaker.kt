@@ -226,7 +226,7 @@ object HdPlanetTextureBaker {
         }
 
         val pinsSig = world.pins.fold(world.pins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
-        val geoKey = "${world.id}_${world.seed}_${atlas.settings.seaLevel}_${atlas.settings.continentCount}_${atlas.settings.roughness}_${w}x${h}_$pinsSig"
+        val geoKey = "${world.id}_${world.seed}_${atlas.settings.seaLevel}_${atlas.settings.continentCount}_${atlas.settings.roughness}_${atlas.settings.splitSuperContinents}_${w}x${h}_$pinsSig"
         val cloudDensityKey = "${world.seed}_${(atlas.settings.cloudDensity * 100f).toInt()}"
         val pickKey = "${world.id}_${world.seed}_${atlas.settings.shareCode()}"
         val normalSnap = cachedNormal?.takeIf { it.first == geoKey && it.second.size == w * h }?.second
@@ -328,8 +328,10 @@ object HdPlanetTextureBaker {
                         GlobeLayerMode.BIOMES -> {
                             val microTex = 0.93f + (n1 + 0.5f) * 0.12f + (n2 + 0.5f) * 0.06f
                             var base = when {
-                                absLat > (if (atlas.settings.polarIceWorld) 0.58f else 0.83f) ->
-                                    mixRgb(colTundra, colSnow, clamp01((absLat - 0.78f) * 4.5f + n1 * 0.5f))
+                                absLat > (if (atlas.settings.polarIceWorld) 0.58f else 0.83f) -> {
+                                    val iceStart = if (atlas.settings.polarIceWorld) 0.58f else 0.78f
+                                    mixRgb(colTundra, colSnow, clamp01((absLat - iceStart) * 4.5f + n1 * 0.5f))
+                                }
                                 hNorm < 0.032f && moist < 0.65f ->
                                     mixRgb(colSand, colSavanna, hNorm / 0.032f)
                                 temp > 0.62f && moist < 0.34f ->
@@ -421,7 +423,7 @@ object HdPlanetTextureBaker {
                             mixRgb(scaleRgb(bandBase, 0.76f + hNorm * 0.22f), chevron, if (flowRipple > 0.82f) 0.48f else 0.16f)
                         }
                         GlobeLayerMode.FACTIONS -> {
-                            val facIdx = ((ownerId.toInt() and 0x7FFF) + (seedInt and 0x7FFFFFFF)) % factionPalette.size
+                            val facIdx = (((ownerId.toInt() and 0x7FFF).toLong() + (seedInt.toLong() and 0x7FFFFFFFL)) % factionPalette.size).toInt()
                             val fColor = factionPalette[facIdx]
                             val lId = atlas.regionIdAt(axNear - 1, ayNear)
                             val rId = atlas.regionIdAt(axNear + 1, ayNear)
@@ -623,7 +625,7 @@ object HdPlanetTextureBaker {
             regionIdMap = pickMap,
             placements = placements,
             planetaryAtlas = atlas,
-            settingsHash = "${world.seed}_${atlas.settings.shareCode()}_${layerMode.name}_$darkTheme",
+            settingsHash = "${world.id}_${world.seed}_${atlas.settings.shareCode()}_${atlas.settings.splitSuperContinents}_${layerMode.name}_${darkTheme}_$pinsSig",
             normalHash = geoKey,
             cloudHash = cloudDensityKey,
             pickHash = pickKey

@@ -75,10 +75,11 @@ object TeamAnalyzer {
         val members = team.members
         val defense = MainlineMechanics.analyzeTeamDefense(members)
 
+        val lowerMoves = moveDetailsByApi.entries.associate { (k, v) -> k.lowercase() to v }
         val offCounts = PokeType.entries.associateWith { defType ->
             members.count { m ->
                 val moveTypes = m.moveApiNames.mapNotNull { api ->
-                    moveDetailsByApi[api]?.let { if (it.category != MoveCategory.STATUS) it.type else null }
+                    lowerMoves[api.lowercase()]?.let { if (it.category != MoveCategory.STATUS) it.type else null }
                 }.ifEmpty { m.types }
                 moveTypes.any { atkType -> MainlineMechanics.effectiveness(atkType, listOf(defType)) > 1.0 }
             }

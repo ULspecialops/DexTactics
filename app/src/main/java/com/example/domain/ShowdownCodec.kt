@@ -91,7 +91,7 @@ object ShowdownCodec {
         if (species.isBlank()) return null
 
         var ability = ""
-        var level = 50
+        var level = 100
         var shiny = false
         var tera: PokeType? = null
         var evs = StatsBlock.ZERO_EVS
@@ -102,7 +102,7 @@ object ShowdownCodec {
         for (line in lines.drop(1)) {
             when {
                 line.startsWith("Ability:", ignoreCase = true) -> ability = line.substringAfter(':').trim()
-                line.startsWith("Level:", ignoreCase = true) -> level = line.substringAfter(':').trim().toIntOrNull()?.coerceIn(1, 100) ?: 50
+                line.startsWith("Level:", ignoreCase = true) -> level = line.substringAfter(':').trim().toIntOrNull()?.coerceIn(1, 100) ?: 100
                 line.startsWith("Shiny:", ignoreCase = true) -> shiny = line.substringAfter(':').trim().equals("Yes", ignoreCase = true)
                 line.startsWith("Tera Type:", ignoreCase = true) -> {
                     val tName = line.substringAfter(':').trim()
@@ -111,7 +111,7 @@ object ShowdownCodec {
                 line.startsWith("EVs:", ignoreCase = true) -> evs = parseStats(line.substringAfter(':'), StatsBlock.ZERO_EVS, 0, 252)
                 line.startsWith("IVs:", ignoreCase = true) -> ivs = parseStats(line.substringAfter(':'), StatsBlock.MAX_IVS, 0, 31)
                 line.endsWith("Nature", ignoreCase = true) -> {
-                    val nName = line.removeSuffix("Nature").removeSuffix("nature").trim()
+                    val nName = line.replace(Regex("""\s+nature$""", RegexOption.IGNORE_CASE), "").trim()
                     nature = Nature.entries.firstOrNull { it.displayName.equals(nName, ignoreCase = true) || it.name.equals(nName, ignoreCase = true) } ?: Nature.HARDY
                 }
                 line.startsWith("-") -> {

@@ -77,15 +77,22 @@ object SpriteRequestFactory {
             if (id <= 0) continue
             if (count >= maxBatch) break
             val key = cacheKeyFor(id, shiny, bucket)
-            if (recentlyEnqueued.contains(key)) continue
-            if (recentlyEnqueued.size >= MAX_TRACKED_PREFETCH) {
-                val iter = recentlyEnqueued.iterator()
-                if (iter.hasNext()) {
-                    iter.next()
-                    iter.remove()
+            val shouldEnqueue = synchronized(recentlyEnqueued) {
+                if (recentlyEnqueued.contains(key)) {
+                    false
+                } else {
+                    if (recentlyEnqueued.size >= MAX_TRACKED_PREFETCH) {
+                        val iter = recentlyEnqueued.iterator()
+                        if (iter.hasNext()) {
+                            iter.next()
+                            iter.remove()
+                        }
+                    }
+                    recentlyEnqueued.add(key)
+                    true
                 }
             }
-            recentlyEnqueued.add(key)
+            if (!shouldEnqueue) continue
             loader.enqueue(buildRequest(context, id, shiny, bucket))
             count++
         }

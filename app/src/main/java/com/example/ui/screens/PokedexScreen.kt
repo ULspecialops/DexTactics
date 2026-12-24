@@ -149,8 +149,15 @@ fun PokedexScreen(
             }
         }
     }
-    LaunchedEffect(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) {
-        if (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < 24) {
+    LaunchedEffect(
+        gridState.firstVisibleItemIndex,
+        gridState.firstVisibleItemScrollOffset,
+        gridState.canScrollForward,
+        gridState.canScrollBackward
+    ) {
+        if ((!gridState.canScrollForward && !gridState.canScrollBackward) ||
+            (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < 24)
+        ) {
             headerVisible = true
         }
     }
@@ -163,7 +170,7 @@ fun PokedexScreen(
             ): Offset {
                 val dy = available.y
                 if (dy < -2f) {
-                    accum += dy
+                    accum = if (accum > 0f) dy else accum + dy
                     if (accum < -36f && headerVisible && (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 40)) {
                         headerVisible = false
                         showAdvancedFilters = false
@@ -177,6 +184,14 @@ fun PokedexScreen(
                     }
                 }
                 return Offset.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: androidx.compose.ui.unit.Velocity,
+                available: androidx.compose.ui.unit.Velocity
+            ): androidx.compose.ui.unit.Velocity {
+                accum = 0f
+                return androidx.compose.ui.unit.Velocity.Zero
             }
         }
     }
@@ -443,7 +458,7 @@ fun PokedexScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
                                 contentDescription = "Advanced Filters",
-                                tint = if (showAdvancedFilters || filterState.hasAdvancedFilters) Color.White else SlateMuted
+                                tint = if (showAdvancedFilters || filterState.hasAdvancedFilters) com.example.ui.theme.DarkInk else SlateMuted
                             )
                         }
                     }
@@ -817,7 +832,7 @@ private fun GalleryPokemonCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White.copy(alpha = 0.92f))
+                                .background(TacticalSurface.copy(alpha = 0.92f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(

@@ -281,12 +281,16 @@ fun DungeonExplorerDialog(
                                         DungeonTile.STAIRS_DOWN -> {
                                             if (floorIdx < dungeon.floors.lastIndex) {
                                                 floorIdx++
+                                                playerX = dungeon.floors[floorIdx].entranceX
+                                                playerY = dungeon.floors[floorIdx].entranceY
                                                 statusText = "Descended to ${dungeon.floors[floorIdx].label}."
                                             }
                                         }
                                         DungeonTile.STAIRS_UP -> {
                                             if (floorIdx > 0) {
                                                 floorIdx--
+                                                playerX = dungeon.floors[floorIdx].exitX
+                                                playerY = dungeon.floors[floorIdx].exitY
                                                 statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
                                             }
                                         }

@@ -44,8 +44,9 @@ class SessionWalletStore(context: Context) {
 
     private fun persistLocked(snapshot: SessionWalletSnapshot) {
         val serializedBag = snapshot.bagCounts.entries
-            .filter { it.value > 0 }
-            .joinToString(";") { "${SessionWalletSnapshot.itemKey(it.key)}=${it.value}" }
+            .map { SessionWalletSnapshot.itemKey(it.key) to it.value }
+            .filter { (key, qty) -> key.isNotEmpty() && qty > 0 }
+            .joinToString(";") { (key, qty) -> "$key=$qty" }
         prefs.edit()
             .putInt(KEY_DOLLARS, snapshot.pokeDollars)
             .putString(KEY_BAG, serializedBag)
@@ -84,6 +85,16 @@ class SessionWalletStore(context: Context) {
         val next = SessionWalletSnapshot.consumeItem(_state.value, itemName) ?: return@synchronized false
         persistLocked(next)
         true
+    }
+
+    fun addItem(itemName: String, qty: Int = 1) = synchronized(lock) {
+        val key = SessionWalletSnapshot.itemKey(itemName)
+        if (key.isEmpty() || qty <= 0) return@synchronized
+        val cur = _state.value
+        val nextQty = (cur.countOf(key).toLong() + qty.toLong())
+            .coerceIn(0L, SessionWalletSnapshot.MAX_ITEM_STACK.toLong()).toInt()
+        val nextBag = cur.bagCounts.toMutableMap().apply { put(key, nextQty) }
+        persistLocked(cur.copy(bagCounts = nextBag))
     }
 
     fun setStripExpanded(expanded: Boolean) = synchronized(lock) {

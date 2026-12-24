@@ -1115,7 +1115,7 @@ object PlanetaryWorldEngine {
             tier == PlanetaryRegionTier.ISLAND -> "Isle"
             else -> "Region"
         }
-        val start = (abs(seed xor (idx * 0x517AL)) % roots.size).toInt()
+        val start = (((seed xor (idx * 0x517AL)) and Long.MAX_VALUE) % roots.size).toInt()
         for (attempt in roots.indices) {
             val cand = "${roots[(start + attempt) % roots.size]} $suffix"
             if (cand !in used) return cand

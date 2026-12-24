@@ -70,7 +70,11 @@ fun GameMasterDialog(
     onApply: (BattleArenaState) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val unit = state.unitAt(slot) ?: run { onDismiss(); return }
+    val unit = state.unitAt(slot)
+    if (unit == null) {
+        androidx.compose.runtime.LaunchedEffect(slot) { onDismiss() }
+        return
+    }
     val ov = state.gm.overrideFor(slot)
     var tab by remember { mutableIntStateOf(0) }
     var directHpInput by remember(unit.currentHp) { mutableStateOf(unit.currentHp.toString()) }

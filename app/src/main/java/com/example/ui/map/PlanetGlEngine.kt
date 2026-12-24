@@ -425,12 +425,9 @@ class PlanetGlProgram {
         val mvZ1 = mwX * sy + mwZ * cy
         val mvY = mwY * cp + mvZ1 * sp
         val mvZ = -mwY * sp + mvZ1 * cp
-        // Eclipse moon world dir & alignment (orbitR = 1.92)
-        val meX = kotlin.math.cos(moonAngle) * 1.92f
-        val meY = kotlin.math.sin(moonAngle * 0.62f) * 0.42f + 0.14f
-        val meZ = kotlin.math.sin(moonAngle) * 1.92f
-        val meLen = kotlin.math.sqrt(meX * meX + meY * meY + meZ * meZ).coerceAtLeast(1e-5f)
-        val mdX = meX / meLen; val mdY = meY / meLen; val mdZ = meZ / meLen
+        // Eclipse moon world dir aligned with visible moon orbit
+        val meLen = kotlin.math.sqrt(mwX * mwX + mwY * mwY + mwZ * mwZ).coerceAtLeast(1e-5f)
+        val mdX = mwX / meLen; val mdY = mwY / meLen; val mdZ = mwZ / meLen
         val mSunAlign = mdX * snx + mdY * sny + mdZ * snz
 
         if (useFbo) {

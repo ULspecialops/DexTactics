@@ -704,8 +704,10 @@ class DexRepository(
         sideBLabel: String,
         winnerLabel: String,
         turnCount: Int,
-        events: List<BattleNarrativeEvent>
+        events: List<BattleNarrativeEvent>,
+        reverseEvents: Boolean = false
     ): Long = withContext(Dispatchers.IO) {
+        val ordered = if (reverseEvents) events.reversed() else events
         dao.insertReplay(
             BattleReplayEntity(
                 title = title.trim().ifBlank { "$sideALabel vs $sideBLabel" },
@@ -714,7 +716,7 @@ class DexRepository(
                 sideBLabel = sideBLabel,
                 winnerLabel = winnerLabel,
                 turnCount = turnCount,
-                eventsSerialized = serializeEvents(events.reversed())
+                eventsSerialized = serializeEvents(ordered)
             )
         )
     }
@@ -1400,7 +1402,9 @@ class DexRepository(
         }
 
     private fun TtrpgRegionEntity.toDomain(): TtrpgRegion {
-        val size = width * height
+        val safeW = width.coerceIn(1, 512)
+        val safeH = height.coerceIn(1, 512)
+        val size = Math.multiplyExact(safeW, safeH)
         return TtrpgRegion(
             id = id,
             worldId = worldId,
@@ -1614,8 +1618,8 @@ class DexRepository(
             }
         }
 
-    suspend fun setBadgeEarnedAtomic(badgeId: String, earned: Boolean) = withContext(Dispatchers.IO) {
-        val existing = dao.getBadgeByIdSnapshot(badgeId) ?: return@withContext
+    suspend fun setBadgeEarnedAtomic(badgeId: String, earned: Boolean): BadgeCaseEntity? = withContext(Dispatchers.IO) {
+        val existing = dao.getBadgeByIdSnapshot(badgeId) ?: return@withContext null
         dao.updateBadgeEarned(badgeId, earned, if (earned) System.currentTimeMillis() else 0L)
         updateTrainerProfile { profile ->
             val nextEarned = if (earned) profile.earnedBadgeIds + badgeId else profile.earnedBadgeIds - badgeId
@@ -1636,26 +1640,31 @@ class DexRepository(
     }
 
     suspend fun saveTrainerProfile(profile: TrainerProfile) = withContext(Dispatchers.IO) {
-        dao.upsertTrainerProfile(
-            TrainerProfileEntity(
-                id = 1,
-                name = profile.name.trim().ifBlank { "Ace Trainer" },
-                pokeDollars = profile.pokeDollars.coerceAtLeast(0),
-                earnedBadgesCsv = profile.earnedBadgeIds.sorted().joinToString(","),
-                bagSerialized = ExpeditionLogCodec.encodeBagMap(profile.bagItems),
-                trainerIdCode = profile.trainerIdCode,
-                title = profile.title.trim().ifBlank { "Ace Trainer" },
-                motto = profile.motto.trim().take(80),
-                battleWins = profile.battleWins.coerceAtLeast(0),
-                battleLosses = profile.battleLosses.coerceAtLeast(0),
-                totalKos = profile.totalKos.coerceAtLeast(0),
-                migrationsSeen = profile.migrationsSeen.coerceAtLeast(0),
-                startedAt = if (profile.startedAt > 0L) profile.startedAt else System.currentTimeMillis(),
-                badgeChimeEnabled = profile.badgeChimeEnabled,
-                cardBackDefault = profile.cardBackDefault,
-                badgePolishCsv = TrainerProfile.encodePolishMap(profile.badgePolishLevels)
+        profileWriteMutex.lock()
+        try {
+            dao.upsertTrainerProfile(
+                TrainerProfileEntity(
+                    id = 1,
+                    name = profile.name.trim().ifBlank { "Ace Trainer" },
+                    pokeDollars = profile.pokeDollars.coerceAtLeast(0),
+                    earnedBadgesCsv = profile.earnedBadgeIds.sorted().joinToString(","),
+                    bagSerialized = ExpeditionLogCodec.encodeBagMap(profile.bagItems),
+                    trainerIdCode = profile.trainerIdCode,
+                    title = profile.title.trim().ifBlank { "Ace Trainer" },
+                    motto = profile.motto.trim().take(80),
+                    battleWins = profile.battleWins.coerceAtLeast(0),
+                    battleLosses = profile.battleLosses.coerceAtLeast(0),
+                    totalKos = profile.totalKos.coerceAtLeast(0),
+                    migrationsSeen = profile.migrationsSeen.coerceAtLeast(0),
+                    startedAt = if (profile.startedAt > 0L) profile.startedAt else System.currentTimeMillis(),
+                    badgeChimeEnabled = profile.badgeChimeEnabled,
+                    cardBackDefault = profile.cardBackDefault,
+                    badgePolishCsv = TrainerProfile.encodePolishMap(profile.badgePolishLevels)
+                )
             )
-        )
+        } finally {
+            profileWriteMutex.unlock()
+        }
     }
 
     val badgeCaseEntries: Flow<List<CampaignBadgeSlot>> = dao.observeBadgeCase().map { list ->

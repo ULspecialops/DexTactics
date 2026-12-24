@@ -265,7 +265,7 @@ interface PokeApiService {
                 // Encourage 7-day local reuse for static PokéAPI v2 resources
                 val cacheControlInterceptor = Interceptor { chain ->
                     val response = chain.proceed(chain.request())
-                    if (response.header("Cache-Control").isNullOrBlank()) {
+                    if (response.isSuccessful && response.header("Cache-Control").isNullOrBlank()) {
                         response.newBuilder()
                             .header("Cache-Control", "public, max-age=604800")
                             .build()

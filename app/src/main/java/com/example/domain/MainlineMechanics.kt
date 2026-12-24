@@ -292,7 +292,11 @@ object MainlineMechanics {
         ruinAtkMult: Double = 1.0,
         ruinDefMult: Double = 1.0,
         attackerFlatBonusMult: Double = 1.0,
-        defenderFlatBonusMult: Double = 1.0
+        defenderFlatBonusMult: Double = 1.0,
+        attackerHasStatus: Boolean = isBurned,
+        hasSecondaryEffect: Boolean = false,
+        isContactMove: Boolean = (moveCategory == MoveCategory.PHYSICAL),
+        isPunchMove: Boolean = false
     ): DamageResult {
         val defenderMaxHp = defenderStats.hp.coerceAtLeast(1)
         val effHp = (defenderMaxHp - priorResidualDamage).coerceAtLeast(1)
@@ -432,7 +436,11 @@ object MainlineMechanics {
             moveType = moveType,
             moveCategory = moveCategory,
             attackerBurned = isBurned,
-            attackerFlashFire = attackerFlashFire
+            attackerFlashFire = attackerFlashFire,
+            attackerHasStatus = attackerHasStatus,
+            hasSecondaryEffect = hasSecondaryEffect,
+            isContactMove = isContactMove,
+            isPunchMove = isPunchMove
         )
         val abilityDefMult = BattleEffectsRegistry.abilityDefenseMultiplier(
             defenderAbility = defenderAbility,

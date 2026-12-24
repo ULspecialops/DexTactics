@@ -246,7 +246,10 @@ class AuditRegressionTest {
         )
         val exported = BackupCodec.exportBackup(emptyList(), emptyList(), exportedAt = 1234L, wallet = wallet)
         val imported = BackupCodec.importBackup(exported).getOrThrow()
-        assertEquals(wallet, imported.wallet)
+        assertEquals(
+            wallet.copy(bag = mapOf("poke_ball" to 12, "super_potion" to 3)),
+            imported.wallet
+        )
 
         val legacy = BackupCodec.importBackup("""{"schema":"dextactics-backup-v1","teams":[],"replays":[]}""").getOrThrow()
         assertEquals(null, legacy.wallet)
@@ -366,5 +369,111 @@ class AuditRegressionTest {
             lootTable = emptyMap()
         )
         assertTrue(DungeonGenerator.isConnected(floor))
+    }
+
+    @Test
+    fun qrFormatInfoMatchesIsoMsbFirstAndKeepsDarkModule() {
+        val m = com.example.domain.QrMatrixEncoder.encode("https://dextactics.app")
+        val size = m.size
+        val fmt = 0x77C4 // EC Level L + Mask 0 (111011111000100)
+        // Mandatory dark module must remain dark
+        assertTrue("Dark module at (size-8, 8) must stay true", m[size - 8][8])
+        // Top-left MSB-first check
+        for (i in 0..5) {
+            assertEquals("QR fmt col $i", ((fmt ushr (14 - i)) and 1) != 0, m[8][i])
+        }
+        assertEquals(((fmt ushr 8) and 1) != 0, m[8][7])
+        assertEquals(((fmt ushr 7) and 1) != 0, m[8][8])
+        assertEquals(((fmt ushr 6) and 1) != 0, m[7][8])
+        for (i in 0..5) {
+            assertEquals("QR fmt row $i", ((fmt ushr i) and 1) != 0, m[i][8])
+        }
+        // Bottom-left / top-right split copy check
+        for (i in 0..6) {
+            assertEquals("QR split v $i", ((fmt ushr (14 - i)) and 1) != 0, m[size - 1 - i][8])
+        }
+        for (j in 0..7) {
+            assertEquals("QR split h $j", ((fmt ushr (7 - j)) and 1) != 0, m[8][size - 8 + j])
+        }
+    }
+
+    @Test
+    fun restHealsAndAppliesTwoTurnSleep() {
+        val restMove = BattleMoveSlot("rest", "Rest", PokeType.PSYCHIC, MoveCategory.STATUS, null, null, 10, 10)
+        val user = BattleUnit(
+            pokemonId = 143, name = "Snorlax", types = listOf(PokeType.NORMAL),
+            level = 50, nature = Nature.ADAMANT, ability = "thick-fat",
+            baseStats = StatsBlock(160, 110, 65, 65, 110, 30),
+            ivs = StatsBlock.MAX_IVS, evs = StatsBlock.ZERO_EVS,
+            moves = listOf(restMove), currentHp = 40
+        )
+        val foe = user.copy(pokemonId = 25, name = "Pikachu", types = listOf(PokeType.ELECTRIC), currentHp = 120)
+        val state = BattleArenaState(
+            format = BattleFormat.SINGLES,
+            sideA = BattleSideState(BattleSideId.SIDE_A, "A", listOf(user)),
+            sideB = BattleSideState(BattleSideId.SIDE_B, "B", listOf(foe))
+        )
+        val next = BattleEngine.resolveTurn(
+            state,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(0), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        val after = next.unitAt(BattleSlotId.A1)!!
+        assertEquals(after.maxHp, after.currentHp)
+        assertEquals(MajorStatus.SLEEP, after.status)
+        assertEquals(2, after.sleepTurnsLeft)
+    }
+
+    @Test
+    fun mainlineCalculateDamageForwardsAbilityFlags() {
+        val stats = StatsBlock(100, 100, 100, 100, 100, 100)
+        val base = MainlineMechanics.calculateDamage(
+            50, stats, listOf(PokeType.FIGHTING), stats, listOf(PokeType.NORMAL),
+            PokeType.FIGHTING, MoveCategory.PHYSICAL, 75,
+            attackerAbility = "iron-fist", isPunchMove = false
+        )
+        val punch = MainlineMechanics.calculateDamage(
+            50, stats, listOf(PokeType.FIGHTING), stats, listOf(PokeType.NORMAL),
+            PokeType.FIGHTING, MoveCategory.PHYSICAL, 75,
+            attackerAbility = "iron-fist", isPunchMove = true
+        )
+        assertTrue("Iron Fist punch must outdamage non-punch", punch.maxDamage > base.maxDamage)
+
+        val sfNoSec = MainlineMechanics.calculateDamage(
+            50, stats, listOf(PokeType.FIRE), stats, listOf(PokeType.NORMAL),
+            PokeType.FIRE, MoveCategory.SPECIAL, 90,
+            attackerAbility = "sheer-force", hasSecondaryEffect = false
+        )
+        val sfSec = MainlineMechanics.calculateDamage(
+            50, stats, listOf(PokeType.FIRE), stats, listOf(PokeType.NORMAL),
+            PokeType.FIRE, MoveCategory.SPECIAL, 90,
+            attackerAbility = "sheer-force", hasSecondaryEffect = true
+        )
+        assertTrue("Sheer Force must boost moves with secondary effects", sfSec.maxDamage > sfNoSec.maxDamage)
+
+        val gutsNoStatus = MainlineMechanics.calculateDamage(
+            50, stats, listOf(PokeType.NORMAL), stats, listOf(PokeType.NORMAL),
+            PokeType.NORMAL, MoveCategory.PHYSICAL, 70,
+            attackerAbility = "guts", attackerHasStatus = false
+        )
+        val gutsPoisoned = MainlineMechanics.calculateDamage(
+            50, stats, listOf(PokeType.NORMAL), stats, listOf(PokeType.NORMAL),
+            PokeType.NORMAL, MoveCategory.PHYSICAL, 70,
+            attackerAbility = "guts", attackerHasStatus = true
+        )
+        assertTrue("Guts must boost damage when statused (even non-burn)", gutsPoisoned.maxDamage > gutsNoStatus.maxDamage)
+    }
+
+    @Test
+    fun showdownImportDefaultsLevel100AndParsesUppercaseNature() {
+        val text = """
+            Garchomp @ Life Orb
+            Ability: Rough Skin
+            TIMID NATURE
+            - Earthquake
+        """.trimIndent()
+        val parsed = com.example.domain.ShowdownCodec.parseTeam(text)
+        assertEquals(1, parsed.size)
+        assertEquals(100, parsed.first().level)
+        assertEquals(Nature.TIMID, parsed.first().nature)
     }
 }

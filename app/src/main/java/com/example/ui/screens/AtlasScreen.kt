@@ -2044,7 +2044,7 @@ private fun RegionMapExplorer(
                             pan = Offset(nextPan.x.coerceIn(-maxPanX, maxPanX), nextPan.y.coerceIn(-maxPanY, maxPanY))
                         }
                     }
-                    .pointerInput(region.id, visiblePins, toolMode, fogRevealMode, fogBrushRadius, partyX, partyY, outbreaks, rulerPoints, ecologyMap, showPainter, paintTool, paintBiome, paintRadius) {
+                    .pointerInput(region.id, visiblePins, toolMode, fogRevealMode, fogBrushRadius, partyX, partyY, outbreaks, rulerPoints, ecologyMap, showPainter, paintTool, paintBiome, paintRadius, localFog, activeLayer, workingRegion, world, allPokemon) {
                         detectTapGestures { tap ->
                             val curLeft = latestImgLeft
                             val curTop = latestImgTop
@@ -2057,7 +2057,7 @@ private fun RegionMapExplorer(
                             val phase = liveActorPhase.floatValue
                             val tx = ((tap.x - curLeft) / curTileW).toInt()
                             val ty = ((tap.y - curTop) / curTileH).toInt()
-                            if (showPainter && activeLayer == AtlasMapLayer.SURFACE && region.inBounds(tx, ty)) {
+                            if (showPainter && curLayer == AtlasMapLayer.SURFACE && region.inBounds(tx, ty)) {
                                 val dirty = painterSession.applyStroke(region, tx, ty, paintRadius, paintTool, paintBiome)
                                 if (dirty.isNotEmpty()) {
                                     paintRevision++

@@ -89,6 +89,8 @@ object BattleEngine {
             ((move.category == MoveCategory.PHYSICAL || move.effectSpec.targetsPhysicalDef) && defenderSide.reflectTurns > 0) ||
             (move.category == MoveCategory.SPECIAL && !move.effectSpec.targetsPhysicalDef && defenderSide.lightScreenTurns > 0)
         val (atkPair, defPair) = BattleMoveHelpers.resolveCalcStats(move, attacker, defender, attacker.stats, defender.stats)
+        val defTeraSafe = if (defender.isTerastallized && !defender.roostedThisTurn) defender.teraType else null
+        val hasSec = move.ailmentChancePct > 0 || move.flinchChancePct > 0 || move.inflictsConfusion || move.statChanges.any { !it.targetSelf && it.chancePct < 100 }
         val baseRes = MainlineMechanics.calculateDamage(
             attackerLevel = attacker.level,
             attackerStats = atkPair.first,
@@ -109,7 +111,7 @@ object BattleEngine {
             defenderItem = defender.activeItem,
             attackerPokemonId = attacker.pokemonId,
             attackerTeraType = atkTera,
-            defenderTeraType = defTera,
+            defenderTeraType = defTeraSafe,
             attackerAbility = attacker.ability,
             defenderAbility = defender.ability,
             defenderAtFullHp = defender.currentHp >= defender.maxHp,
@@ -118,25 +120,44 @@ object BattleEngine {
             isDoubles = isDoubles,
             defenderCanEvolve = defender.canEvolve,
             helpingHandActive = attacker.helpingHandActive,
-            supremeOverlordFainted = attackerSide?.faintedCount ?: 0
+            supremeOverlordFainted = attackerSide?.faintedCount ?: 0,
+            attackerHasStatus = attacker.status != MajorStatus.NONE,
+            hasSecondaryEffect = hasSec,
+            isContactMove = BattleEffectsRegistry.isContactMove(move),
+            isPunchMove = BattleEffectsRegistry.isPunchMove(move.apiName)
         )
         val adjEff = BattleMoveHelpers.adjustedTypeEffectiveness(
             baseRes.typeEffectiveness,
             move.effectSpec,
-            if (defender.isTerastallized && defender.teraType != null) listOf(defender.teraType) else defender.types
+            defender.effectiveTypes
         )
         return if (adjEff != baseRes.typeEffectiveness && baseRes.typeEffectiveness > 0.0) {
             val scale = adjEff / baseRes.typeEffectiveness
             val newRolls = baseRes.rolls.map { (it * scale).toInt().coerceAtLeast(1) }
             val minD = newRolls.first()
             val maxD = newRolls.last()
+            val curHp = defender.currentHp.coerceAtLeast(1)
+            val ohkoCount = newRolls.count { it >= curHp }
+            val ohkoPct = (ohkoCount * 100) / newRolls.size
+            val twoCount = newRolls.count { it * 2 >= curHp }
+            val twoPct = (twoCount * 100) / newRolls.size
+            val summary = when {
+                ohkoPct == 100 -> "Guaranteed OHKO"
+                ohkoPct > 0 -> "$ohkoPct% chance to OHKO"
+                twoPct == 100 -> "Guaranteed 2HKO"
+                twoPct > 0 -> "$twoPct% chance to 2HKO"
+                else -> "3HKO+"
+            }
             baseRes.copy(
                 rolls = newRolls,
                 minDamage = minD,
                 maxDamage = maxD,
                 minPercent = minD * 100.0 / defender.maxHp.coerceAtLeast(1),
                 maxPercent = maxD * 100.0 / defender.maxHp.coerceAtLeast(1),
-                typeEffectiveness = adjEff
+                typeEffectiveness = adjEff,
+                ohkoChancePct = ohkoPct,
+                twoHitKoChancePct = twoPct,
+                koSummary = summary
             )
         } else baseRes
     }
@@ -751,19 +772,36 @@ object BattleEngine {
                     continue
                 }
 
-                // Roost / Healing moves
+                // Roost / Healing moves / Rest
                 if (spec.healFraction > 0.0) {
+                    val isRest = spec.apiName == "rest"
                     if (atk.currentHp >= atk.maxHp) {
                         log("${atk.name}'s HP is already full!", BattleEventTone.NEUTRAL)
+                    } else if (isRest && atk.status == MajorStatus.SLEEP) {
+                        log("But it failed! ${atk.name} is already asleep.", BattleEventTone.NEUTRAL)
                     } else {
                         val heal = (atk.maxHp * spec.healFraction).toInt().coerceAtLeast(1)
-                        val updated = atk.copy(
-                            currentHp = (atk.currentHp + heal).coerceAtMost(atk.maxHp),
-                            roostedThisTurn = spec.isRoost && PokeType.FLYING in atk.effectiveTypes
-                        )
+                        val updated = if (isRest) {
+                            atk.copy(
+                                currentHp = atk.maxHp,
+                                status = MajorStatus.SLEEP,
+                                sleepTurnsLeft = 2,
+                                freezeTurns = 0,
+                                toxicCounter = 1
+                            )
+                        } else {
+                            atk.copy(
+                                currentHp = (atk.currentHp + heal).coerceAtMost(atk.maxHp),
+                                roostedThisTurn = spec.isRoost && PokeType.FLYING in atk.effectiveTypes
+                            )
+                        }
                         setUnit(actorSlot, updated)
-                        val roostNote = if (updated.roostedThisTurn) " (grounded this turn)" else ""
-                        log("${atk.name} restored $heal HP$roostNote!", BattleEventTone.ITEM)
+                        if (isRest) {
+                            log("${atk.name} went to sleep and restored all HP!", BattleEventTone.STATUS)
+                        } else {
+                            val roostNote = if (updated.roostedThisTurn) " (grounded this turn)" else ""
+                            log("${atk.name} restored $heal HP$roostNote!", BattleEventTone.ITEM)
+                        }
                     }
                     continue
                 }
@@ -1197,8 +1235,9 @@ object BattleEngine {
                     }
                 }
 
-                // Immunity Ability checks
-                val (immuneByAb, abName) = BattleEffectsRegistry.isHazardImmunityAbility(def.ability, move.type)
+                // Immunity Ability checks (use resolved effective type for Weather Ball / Terrain Pulse)
+                val effMoveTypeCheck = BattleMoveHelpers.resolveEffectiveMoveType(move, field)
+                val (immuneByAb, abName) = BattleEffectsRegistry.isHazardImmunityAbility(def.ability, effMoveTypeCheck)
                 if (immuneByAb) {
                     when (BattleEffectsRegistry.normalizeAbility(def.ability)) {
                         "flash-fire" -> setUnit(defSlot, def.copy(flashFireBoosted = true))
@@ -1314,6 +1353,7 @@ object BattleEngine {
                             ohkoChancePct = if (eff > 0.0 && fixedDmg >= def.currentHp) 100 else 0
                         )
                     } else {
+                        val hasSec = move.ailmentChancePct > 0 || move.flinchChancePct > 0 || move.inflictsConfusion || move.statChanges.any { !it.targetSelf && it.chancePct < 100 }
                         val rawRes = MainlineMechanics.calculateDamage(
                             attackerLevel = atk.level,
                             attackerStats = atkPair.first,
@@ -1334,7 +1374,7 @@ object BattleEngine {
                             defenderItem = def.activeItem,
                             attackerPokemonId = atk.pokemonId,
                             attackerTeraType = if (atk.isTerastallized) atk.teraType else null,
-                            defenderTeraType = if (def.isTerastallized) def.teraType else null,
+                            defenderTeraType = if (def.isTerastallized && !def.roostedThisTurn) def.teraType else null,
                             attackerAbility = atk.ability,
                             defenderAbility = def.ability,
                             defenderAtFullHp = def.currentHp >= def.maxHp,
@@ -1347,7 +1387,11 @@ object BattleEngine {
                             ruinAtkMult = ruinAtk,
                             ruinDefMult = ruinDef,
                             attackerFlatBonusMult = (1.0 + (atkSide.trainerAt(actorSlot.position).statBoostPct / 100.0)) * gmAtkMult,
-                            defenderFlatBonusMult = (1.0 + (defSide.trainerAt(defSlot.position).statBoostPct / 100.0)) * gmDefMult
+                            defenderFlatBonusMult = (1.0 + (defSide.trainerAt(defSlot.position).statBoostPct / 100.0)) * gmDefMult,
+                            attackerHasStatus = atk.status != MajorStatus.NONE,
+                            hasSecondaryEffect = hasSec,
+                            isContactMove = BattleEffectsRegistry.isContactMove(move),
+                            isPunchMove = BattleEffectsRegistry.isPunchMove(move.apiName)
                         )
                         val adjEff = BattleMoveHelpers.adjustedTypeEffectiveness(rawRes.typeEffectiveness, spec, def.effectiveTypes)
                         if (adjEff != rawRes.typeEffectiveness && rawRes.typeEffectiveness > 0.0) {
@@ -1831,6 +1875,12 @@ object BattleEngine {
         if (winner == null) {
             fun addForcedForSide(side: BattleSideState) {
                 val claimedByTrainer = mutableMapOf<Int, Int>()
+                for (existing in forcedSwitches) {
+                    if (existing.side == side.id) {
+                        val tIdx = side.trainerOwnerIndex(existing.position)
+                        claimedByTrainer[tIdx] = (claimedByTrainer[tIdx] ?: 0) + 1
+                    }
+                }
                 for (slot in BattleSlotId.forSide(side.id, format)) {
                     if (side.unitFor(slot.position)?.isFainted == true && slot !in forcedSwitches) {
                         val tIdx = side.trainerOwnerIndex(slot.position)

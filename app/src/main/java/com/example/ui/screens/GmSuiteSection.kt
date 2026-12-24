@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -1011,12 +1012,12 @@ private fun GmEncounterCardEditorDialog(
                 ) { Text("ADD UNIT (${slots.size}/4)", fontFamily = IbmPlexMonoFontFamily, fontSize = 10.sp) }
                 if (slots.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(slots) { s ->
+                        itemsIndexed(slots, key = { idx, s -> "${idx}_${s.pokemonId}_${s.level}" }) { idx, s ->
                             Surface(
                                 shape = RoundedCornerShape(2.dp),
                                 color = TacticalPanel,
                                 border = BorderStroke(1.dp, TacticalBorder),
-                                modifier = Modifier.clickable { slots = slots - s }
+                                modifier = Modifier.clickable { slots = slots.filterIndexed { i, _ -> i != idx } }
                             ) {
                                 Text("${s.speciesName} x", fontFamily = IbmPlexMonoFontFamily, fontSize = 9.5.sp, color = IceWhite, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
                             }

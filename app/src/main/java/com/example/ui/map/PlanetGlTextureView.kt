@@ -9,6 +9,7 @@ import com.example.domain.AtlasRenderStats
 import com.example.domain.HdPlanetTextureBundle
 import java.util.concurrent.locks.ReentrantLock
 import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGL11
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLContext
 import javax.microedition.khronos.egl.EGLDisplay
@@ -90,6 +91,9 @@ class PlanetGlTextureView(
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         stopThread()
+        synchronized(bundleLock) {
+            lastUploadedHash = ""
+        }
         val thread = GlRenderThread(surface, width, height)
         renderThread = thread
         thread.start()
@@ -218,9 +222,9 @@ class PlanetGlTextureView(
                     if (b != null) pendingBundle = null
                     b
                 }
-                if (bundle != null && bundle.settingsHash != lastUploadedHash) {
+                if (bundle != null && bundle.settingsHash != synchronized(bundleLock) { lastUploadedHash }) {
                     prog.uploadBundle(bundle)
-                    lastUploadedHash = bundle.settingsHash
+                    synchronized(bundleLock) { lastUploadedHash = bundle.settingsHash }
                     val rName = prog.glRendererName
                     val vram = prog.uploadedVramBytes
                     post { onGlInfo(rName, vram) }
@@ -263,6 +267,11 @@ class PlanetGlTextureView(
                     if (!ok) {
                         val err = eglInst.eglGetError()
                         Log.w("PlanetGlTextureView", "eglSwapBuffers failed: 0x${err.toString(16)}")
+                        if (err == EGL11.EGL_CONTEXT_LOST || err == EGL10.EGL_BAD_SURFACE || err == EGL10.EGL_BAD_NATIVE_WINDOW) {
+                            running = false
+                            post { onGlUnavailable() }
+                            break
+                        }
                     }
                 }
                 AtlasRenderStats.recordGlobeFrame(System.nanoTime() - frameStartNs, minOf(w, h))

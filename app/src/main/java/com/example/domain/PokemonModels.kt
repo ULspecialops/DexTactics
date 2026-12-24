@@ -182,12 +182,14 @@ enum class GenFilter(val label: String, val range: IntRange) {
     GEN9("G9", 906..1025)
 }
 
-fun artworkUrlFor(id: Int, shiny: Boolean = false): String =
-    if (shiny) {
+fun artworkUrlFor(id: Int, shiny: Boolean = false): String {
+    if (id <= 0) return ""
+    return if (shiny) {
         "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/shiny/$id.png"
     } else {
         "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/$id.png"
     }
+}
 
 data class StatsBlock(
     val hp: Int = 0,

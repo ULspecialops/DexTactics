@@ -188,9 +188,9 @@ object TectonicPlanetEngine {
                 val sy = sinLat
                 val sz = cosLat * cos(lon)
 
-                // Slight harmonic domain warp so plate boundaries look organic, not straight polygons
-                val warp = (sin(lon * 5f + lat * 3f + (sInt and 15)) * 0.045f) +
-                    (cos(lon * 9f - lat * 7f + ((sInt ushr 4) and 15)) * 0.022f)
+                // Slight harmonic domain warp scaled by cosLat to vanish smoothly at the poles
+                val warp = ((sin(lon * 5f + lat * 3f + (sInt and 15)) * 0.045f) +
+                    (cos(lon * 9f - lat * 7f + ((sInt ushr 4) and 15)) * 0.022f)) * cosLat
 
                 var best1 = -1
                 var best2 = -1

@@ -195,6 +195,8 @@ object QrMatrixEncoder {
         }
         for (i in 0 until 8) {
             setFunc(8, size - 1 - i, false)
+        }
+        for (i in 0 until 7) {
             setFunc(size - 1 - i, 8, false)
         }
 
@@ -238,16 +240,18 @@ object QrMatrixEncoder {
             col -= 2
         }
 
-        // Write format info for EC Level L (01) + Mask 0 (000) -> 0x77C4 (111011111000100)
+        // Write format info MSB-first for EC Level L (01) + Mask 0 (000) -> 0x77C4 (111011111000100)
         val fmt = 0x77C4
-        for (i in 0..5) modules[8][i] = ((fmt ushr i) and 1) != 0
-        modules[8][7] = ((fmt ushr 6) and 1) != 0
+        // Copy 1 (around top-left finder): bits 14..9 -> (8,0..5), bit 8 -> (8,7), bit 7 -> (8,8), bit 6 -> (7,8), bits 5..0 -> (5..0,8)
+        for (i in 0..5) modules[8][i] = ((fmt ushr (14 - i)) and 1) != 0
+        modules[8][7] = ((fmt ushr 8) and 1) != 0
         modules[8][8] = ((fmt ushr 7) and 1) != 0
-        modules[7][8] = ((fmt ushr 8) and 1) != 0
-        for (i in 9 until 15) modules[14 - i][8] = ((fmt ushr i) and 1) != 0
+        modules[7][8] = ((fmt ushr 6) and 1) != 0
+        for (i in 0..5) modules[i][8] = ((fmt ushr i) and 1) != 0
 
-        for (i in 0..7) modules[size - 1 - i][8] = ((fmt ushr i) and 1) != 0
-        for (i in 8 until 15) modules[8][size - 15 + i] = ((fmt ushr i) and 1) != 0
+        // Copy 2 (split): bits 14..8 -> (size-1..size-7, 8), dark module stays at (size-8, 8), bits 7..0 -> (8, size-8..size-1)
+        for (i in 0..6) modules[size - 1 - i][8] = ((fmt ushr (14 - i)) and 1) != 0
+        for (j in 0..7) modules[8][size - 8 + j] = ((fmt ushr (7 - j)) and 1) != 0
 
         return modules
     }

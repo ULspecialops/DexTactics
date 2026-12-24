@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -144,11 +146,14 @@ fun DsTrainerCardPanel(
             onDismissRequest = { showEditDialog = false },
             title = { Text("EDIT TRAINER CARD", fontFamily = SilkscreenFontFamily, fontSize = 13.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     OutlinedTextField(value = nameInput, onValueChange = { nameInput = it.take(20) }, label = { Text("Name") }, singleLine = true)
                     OutlinedTextField(value = titleInput, onValueChange = { titleInput = it.take(22) }, label = { Text("Title") }, singleLine = true)
                     OutlinedTextField(value = mottoInput, onValueChange = { mottoInput = it.take(80) }, label = { Text("Card Note / Motto") }, maxLines = 2)
-                    OutlinedTextField(value = moneyInput, onValueChange = { moneyInput = it.filter(Char::isDigit).take(8) }, label = { Text("PokéDollars") }, singleLine = true)
+                    OutlinedTextField(value = moneyInput, onValueChange = { moneyInput = it.filter(Char::isDigit).take(6) }, label = { Text("PokéDollars (max 999,999)") }, singleLine = true)
                 }
             },
             confirmButton = {
@@ -158,7 +163,7 @@ fun DsTrainerCardPanel(
                             name = nameInput.trim().ifBlank { "Ace Trainer" },
                             title = titleInput.trim().ifBlank { "Ace Trainer" },
                             motto = mottoInput.trim(),
-                            pokeDollars = moneyInput.toIntOrNull()?.coerceAtLeast(0) ?: profile.pokeDollars
+                            pokeDollars = moneyInput.toIntOrNull()?.coerceIn(0, com.example.domain.SessionWalletSnapshot.MAX_DOLLARS) ?: profile.pokeDollars
                         )
                     )
                     showEditDialog = false

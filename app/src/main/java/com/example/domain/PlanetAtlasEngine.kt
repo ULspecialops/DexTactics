@@ -413,9 +413,11 @@ object PlanetAtlasEngine {
                         }
                         GlobeLayerMode.TECTONICS -> {
                             val tec = TectonicPlanetEngine.getOrBuild(world.seed)
-                            val tIdx = (py.coerceIn(0, tec.height - 1) * tec.width) + (px % tec.width)
+                            val tx = (px * tec.width / w).coerceIn(0, tec.width - 1)
+                            val ty = (py * tec.height / h).coerceIn(0, tec.height - 1)
+                            val tIdx = ty * tec.width + tx
                             val plate = tec.plates.getOrElse(tec.plateIdGrid[tIdx].toInt() and 0xFF) { tec.plates.first() }
-                            val bKind = tec.boundaryAt(px % tec.width, py.coerceIn(0, tec.height - 1))
+                            val bKind = tec.boundaryAt(tx, ty)
                             val base = when (bKind) {
                                 PlateBoundaryKind.CONVERGENT -> DsPixelPalettes.rgb(240, 86, 68)
                                 PlateBoundaryKind.DIVERGENT -> DsPixelPalettes.rgb(69, 214, 242)

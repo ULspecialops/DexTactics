@@ -1029,7 +1029,7 @@ fun PlanetGlobeOverview(
             if (isBaking) {
                 Surface(
                     shape = RoundedCornerShape(3.dp),
-                    color = Color(0xEE090E1A),
+                    color = TacticalSurface.copy(alpha = 0.94f),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 10.dp)

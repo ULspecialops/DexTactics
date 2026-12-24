@@ -30,6 +30,10 @@ object BattleAi {
         var rng = state.rng
         val unit = state.unitAt(slot)
         if (unit == null || unit.isFainted || difficulty == AiDifficulty.OFF) return BattleAction.Pass to rng
+        val chargingIdx = unit.chargingMoveIndex
+        if (chargingIdx != null) {
+            return BattleAction.UseMove(chargingIdx) to rng
+        }
 
         val legalMoveIndices = unit.moves.indices.filter { BattleEngine.isMoveBlockedForUnit(unit, it) == null }
         val oppSideId = if (slot.side == BattleSideId.SIDE_A) BattleSideId.SIDE_B else BattleSideId.SIDE_A
@@ -135,7 +139,7 @@ object BattleAi {
                             spec.supportLevel == MoveSupportLevel.UNSUPPORTED -> -180.0
                             spec.healFraction > 0.0 && hpRatio < 0.52 && worstIncomingPct < hpRatio * 100.0 -> 148.0
                             spec.isBellyDrum && hpRatio > 0.65 && worstIncomingPct < 45.0 -> 115.0
-                            spec.statChanges.any { it.targetSelf && it.stages >= 2 } && hpRatio > 0.65 && unit.stageAtk < 2 && unit.stageSpa < 2 && worstIncomingPct < 55.0 -> 98.0
+                            spec.statChanges.any { sc -> sc.targetSelf && sc.stages >= 2 && unit.stageFor(sc.stat) < 6 } && hpRatio > 0.65 && worstIncomingPct < 55.0 -> 98.0
                             spec.protectKind != ProtectKind.NONE && unit.consecutiveProtectCount == 0 && (unit.status == MajorStatus.TOXIC || hpRatio < 0.35 || foeHas4xThreat) -> 68.0
                             spec.clearsOwnHazards && mySide.hazards.hasAny -> 88.0
                             spec.clearsAllHazardsAndScreens && (mySide.hazards.hasAny || oppSide.reflectTurns > 0 || oppSide.lightScreenTurns > 0) -> 85.0
@@ -146,11 +150,18 @@ object BattleAi {
                             spec.setsTailwind && mySide.tailwindTurns == 0 && !movesFirst -> 86.0
                             spec.togglesTrickRoom && state.field.trickRoomTurns == 0 && myEffSpe + 15 < foeEffSpe -> 84.0
                             spec.resetsAllStatStages && (tu.positiveStageSum() >= 2 && unit.positiveStageSum() <= 1) -> 105.0
-                            spec.isDestinyBond && hpRatio < 0.40 && !movesFirst -> 90.0
+                            spec.isDestinyBond && hpRatio < 0.40 && movesFirst -> 90.0
                             spec.isTrickItem && unit.activeItem in CHOICE_ITEMS && tu.activeItem in TRICK_TARGET_ITEMS -> 76.0
                             spec.isSwitchPivot && mv.category == MoveCategory.STATUS && benchIndices.isNotEmpty() && worstIncomingPct >= 55.0 -> 96.0
                             mv.category == MoveCategory.STATUS && spec.ailment != MajorStatus.NONE && tu.status == MajorStatus.NONE -> {
-                                when (spec.ailment) {
+                                val tuTypes = tu.effectiveTypes
+                                val tuGrounded = BattleEffectsRegistry.isGrounded(tuTypes, tu.ability)
+                                val immune = (state.field.terrain == Terrain.MISTY && tuGrounded) ||
+                                    (spec.ailment == MajorStatus.BURN && (PokeType.FIRE in tuTypes || BattleEffectsRegistry.isGuts(tu.ability))) ||
+                                    (spec.ailment == MajorStatus.PARALYSIS && (PokeType.ELECTRIC in tuTypes || (mv.type == PokeType.ELECTRIC && PokeType.GROUND in tuTypes))) ||
+                                    (spec.ailment == MajorStatus.SLEEP && state.field.terrain == Terrain.ELECTRIC && tuGrounded) ||
+                                    ((spec.ailment == MajorStatus.TOXIC || spec.ailment == MajorStatus.POISON) && (PokeType.POISON in tuTypes || PokeType.STEEL in tuTypes))
+                                if (immune) -120.0 else when (spec.ailment) {
                                     MajorStatus.BURN -> if (tu.stats.atk > tu.stats.spa) 74.0 else 18.0
                                     MajorStatus.PARALYSIS -> if (!movesFirst) 76.0 else 32.0
                                     MajorStatus.SLEEP -> 92.0
@@ -173,9 +184,16 @@ object BattleAi {
                                 else {
                                     var s = 0.0
                                     val accFactor = (mv.accuracy ?: 100) / 100.0
-                                    val minKo = prev.minDamage >= tu.currentHp
-                                    val maxKo = prev.maxDamage >= tu.currentHp
-                                    s += prev.maxPercent * accFactor
+                                    val expHits = when {
+                                        mv.maxHits > mv.minHits && mv.minHits == 2 && mv.maxHits == 5 -> 3.1
+                                        mv.maxHits > 1 -> (mv.minHits + mv.maxHits) / 2.0
+                                        else -> 1.0
+                                    }
+                                    val minTotal = prev.minDamage * expHits
+                                    val maxTotal = prev.maxDamage * expHits
+                                    val minKo = minTotal >= tu.currentHp
+                                    val maxKo = maxTotal >= tu.currentHp
+                                    s += prev.maxPercent * expHits * accFactor
                                     // Speed-order KO bonus: winning the turn before taking damage is huge
                                     if (minKo) s += if (movesFirst || mv.priority > 0) 145.0 else 108.0
                                     else if (maxKo) s += if (movesFirst || mv.priority > 0) 92.0 else 62.0
@@ -198,7 +216,7 @@ object BattleAi {
                     }
                 }
 
-                // Evaluate matchup-aware switching out of terrible threats (never switch into Stealth Rock KO!)
+                // Evaluate matchup-aware switching out of terrible threats (never switch into hazard KO!)
                 if (benchIndices.isNotEmpty() && (foeHas4xThreat || worstIncomingPct >= 85.0) && bestScore < 110.0) {
                     val owningRoster = if (mySide.trainers.isNotEmpty()) {
                         mySide.trainers[mySide.trainerOwnerIndex(slot.position)].roster
@@ -207,10 +225,14 @@ object BattleAi {
                     var bestSwitchScore = bestScore
                     for (bIdx in benchIndices) {
                         val candidate = owningRoster.getOrNull(bIdx) ?: continue
-                        val srChip = if (mySide.hazards.stealthRock && !BattleEffectsRegistry.ignoresHazardDamage(candidate)) {
+                        val ignoresHz = BattleEffectsRegistry.ignoresHazardDamage(candidate)
+                        val srChip = if (mySide.hazards.stealthRock && !ignoresHz) {
                             MainlineMechanics.stealthRockDamage(candidate.maxHp, candidate.effectiveTypes, false)
                         } else 0
-                        if (candidate.currentHp - srChip <= (candidate.maxHp * 0.25)) continue // avoid rock suicide
+                        val spChip = if (mySide.hazards.spikesLayers > 0 && !ignoresHz) {
+                            MainlineMechanics.spikesDamage(candidate.maxHp, mySide.hazards.spikesLayers, candidate.effectiveTypes, candidate.ability, false)
+                        } else 0
+                        if (candidate.currentHp - srChip - spChip <= (candidate.maxHp * 0.25)) continue // avoid hazard suicide
                         var incomingOnCand = 0.0
                         var candOffense = 0.0
                         for (foeSlot in oppSlots) {
