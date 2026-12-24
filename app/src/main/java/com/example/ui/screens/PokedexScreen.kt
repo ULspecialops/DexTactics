@@ -71,6 +71,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -134,6 +135,7 @@ fun PokedexScreen(
     modifier: Modifier = Modifier
 ) {
     var showAdvancedFilters by remember { mutableStateOf(false) }
+    var headerVisible by remember { mutableStateOf(true) }
     val context = LocalContext.current
     val gridState = rememberLazyGridState()
     val firstVisible by remember { derivedStateOf { gridState.firstVisibleItemIndex } }
@@ -147,24 +149,61 @@ fun PokedexScreen(
             }
         }
     }
+    LaunchedEffect(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) {
+        if (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < 24) {
+            headerVisible = true
+        }
+    }
+    val nestedScrollConnection = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            private var accum = 0f
+            override fun onPreScroll(
+                available: Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+            ): Offset {
+                val dy = available.y
+                if (dy < -2f) {
+                    accum += dy
+                    if (accum < -36f && headerVisible && (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 40)) {
+                        headerVisible = false
+                        showAdvancedFilters = false
+                        accum = 0f
+                    }
+                } else if (dy > 2f) {
+                    accum = if (accum < 0f) dy else accum + dy
+                    if (accum > 28f && !headerVisible) {
+                        headerVisible = true
+                        accum = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg)
+            .nestedScroll(nestedScrollConnection)
     ) {
-        // Daylight Header
-        Surface(
-            color = TacticalSurface,
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
+        // Collapsible Daylight Header — hides on scroll down, reveals on scroll up
+        AnimatedVisibility(
+            visible = headerVisible,
+            enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                color = TacticalSurface,
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -577,6 +616,7 @@ fun PokedexScreen(
                     }
                 }
             }
+        }
         }
         HorizontalDivider(color = TacticalBorder)
 

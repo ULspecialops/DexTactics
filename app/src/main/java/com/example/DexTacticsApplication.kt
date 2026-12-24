@@ -56,15 +56,8 @@ class DexTacticsApplication : Application(), ImageLoaderFactory {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> trimAllCaches(hard = true)
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> trimAllCaches(hard = false)
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
-                AtlasRenderStats.recordTrim()
-                ChunkedAtlasRenderer.trimMemory()
-                SpriteRequestFactory.clearPrefetchTracker()
-            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> trimAllCaches(hard = true)
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> trimAllCaches(hard = false)
         }
     }
 

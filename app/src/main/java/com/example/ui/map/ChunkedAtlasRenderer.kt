@@ -32,7 +32,7 @@ import kotlinx.coroutines.withContext
  * Performance engineering across ALL tiers:
  * - Direct IntArray pixel-blit pipeline for Gen 4/5 DS Pixel Art (one Bitmap.setPixels() call per chunk,
  *   ZERO drawPath/addRoundRect overhead on Android 6.0+!).
- * - Recycled Bitmap pool & reusable IntArray scratch buffers (zero GC churn during continuous panning).
+ * - Reusable IntArray scratch buffers (zero GC churn during continuous panning).
  * - Strict byte budget down to 3.5 MB in Ultra Perf mode (RGB_565 16×16 DS texels = ~128 KB/chunk).
  * - Live chunk build latency & reuse telemetry reported to AtlasRenderStats.
  */
@@ -40,41 +40,20 @@ object ChunkedAtlasRenderer {
     private const val DEFAULT_MAX_BYTES = 10 * 1024 * 1024
     private const val MIN_BUDGET_BYTES = 2 * 1024 * 1024
     private const val MAX_BUDGET_BYTES = 32 * 1024 * 1024
-    private const val MAX_POOL_BITMAPS = 10
 
     private data class CachedChunk(val bitmap: ImageBitmap, val raw: Bitmap, val byteSize: Int)
 
     @Volatile private var currentMaxBytes: Int = DEFAULT_MAX_BYTES
     private val budgetLock = Any()
     private val bitmapPoolLock = Any()
-    private val bitmapPool = ArrayDeque<Bitmap>(MAX_POOL_BITMAPS)
     private val pixelBufPool = ArrayDeque<IntArray>(4)
 
     private val chunkCache = object : LruCache<String, CachedChunk>(DEFAULT_MAX_BYTES) {
         override fun sizeOf(key: String, value: CachedChunk): Int = value.byteSize
-        override fun entryRemoved(evicted: Boolean, key: String, oldValue: CachedChunk, newValue: CachedChunk?) {
-            if (evicted && newValue == null && !oldValue.raw.isRecycled && oldValue.raw.isMutable) {
-                synchronized(bitmapPoolLock) {
-                    if (bitmapPool.size < MAX_POOL_BITMAPS) {
-                        bitmapPool.addLast(oldValue.raw)
-                    }
-                }
-            }
-        }
     }
     private val landDistCache = object : LruCache<String, IntArray>(6) {}
 
     private fun acquireBitmap(w: Int, h: Int, cfg: Bitmap.Config): Pair<Bitmap, Boolean> {
-        synchronized(bitmapPoolLock) {
-            val iter = bitmapPool.iterator()
-            while (iter.hasNext()) {
-                val cand = iter.next()
-                if (!cand.isRecycled && cand.isMutable && cand.width == w && cand.height == h && cand.config == cfg) {
-                    iter.remove()
-                    return cand to true
-                }
-            }
-        }
         return Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), cfg) to false
     }
 
@@ -117,7 +96,10 @@ object ChunkedAtlasRenderer {
     fun invalidateRegion(regionId: String) {
         val needle = "_${regionId}_"
         chunkCache.snapshot().keys.forEach { k -> if (k.contains(needle)) chunkCache.remove(k) }
-        landDistCache.remove(regionId)
+        val distPrefix = "${regionId}_"
+        landDistCache.snapshot().keys.forEach { k ->
+            if (k == regionId || k.startsWith(distPrefix)) landDistCache.remove(k)
+        }
     }
 
     fun trimMemory() {
@@ -125,7 +107,6 @@ object ChunkedAtlasRenderer {
         chunkCache.trimToSize(trimTo)
         landDistCache.evictAll()
         synchronized(bitmapPoolLock) {
-            bitmapPool.clear()
             pixelBufPool.clear()
         }
     }
@@ -134,7 +115,6 @@ object ChunkedAtlasRenderer {
         chunkCache.evictAll()
         landDistCache.evictAll()
         synchronized(bitmapPoolLock) {
-            bitmapPool.clear()
             pixelBufPool.clear()
         }
     }
@@ -150,15 +130,15 @@ object ChunkedAtlasRenderer {
         artStyle: AtlasArtStyle = AtlasArtStyle.PIXEL_DS,
         season: WorldSeason = WorldSeason.SPRING,
         timeOfDay: TimeOfDay = TimeOfDay.DAY,
-        foamFrame: Int = 0
+        foamFrame: Int = 0,
+        allowNightWindowGlow: Boolean = true
     ): String {
-        // Static terrain chunk key avoids duplicating every chunk in VRAM across foam ticks.
         val styleTag = if (artStyle == AtlasArtStyle.PIXEL_DS) {
-            "${artStyle.code}_${season.ordinal}_${timeOfDay.ordinal}"
+            "${artStyle.code}_${season.ordinal}_${timeOfDay.ordinal}_${if (allowNightWindowGlow) 1 else 0}"
         } else {
             "${artStyle.code}_${lod.name}"
         }
-        return "chk_v4_${styleTag}_${layer.code}_${region.id}_${region.seed}_${coord.cx}_${coord.cy}_${pinCount}_${darkTheme}_${if (rgb565) 565 else 888}"
+        return "chk_v5_${styleTag}_${layer.code}_${region.id}_${region.seed}_${coord.cx}_${coord.cy}_${pinCount}_${darkTheme}_${if (rgb565) 565 else 888}"
     }
 
     fun getIfCached(key: String): ImageBitmap? = chunkCache.get(key)?.bitmap
@@ -179,7 +159,10 @@ object ChunkedAtlasRenderer {
     ): ImageBitmap {
         applyBudget(profile.maxChunkCacheBytes)
         val rgb565 = profile.useRgb565Chunks
-        val key = keyFor(region, layer, coord, lod, pins.size, darkTheme, rgb565, artStyle, season, timeOfDay, foamFrame)
+        val key = keyFor(
+            region, layer, coord, lod, pins.size, darkTheme, rgb565, artStyle, season, timeOfDay,
+            foamFrame = 0, allowNightWindowGlow = profile.allowNightWindowGlow
+        )
         chunkCache.get(key)?.let { return it.bitmap }
 
         return withContext(Dispatchers.Default) {
@@ -194,7 +177,6 @@ object ChunkedAtlasRenderer {
             val bmpH: Int
 
             if (artStyle == AtlasArtStyle.PIXEL_DS) {
-                // Direct 16x16 DS pixel-blit path (zero drawPath, GPU nearest-neighbor scaled!)
                 bmpW = (bounds.tileWidth * DsPixelChunkRasterizer.TILE).coerceAtLeast(1)
                 bmpH = (bounds.tileHeight * DsPixelChunkRasterizer.TILE).coerceAtLeast(1)
                 val acquired = acquireBitmap(bmpW, bmpH, cfg)
@@ -217,7 +199,7 @@ object ChunkedAtlasRenderer {
                                 season = season,
                                 timeOfDay = timeOfDay,
                                 darkTheme = darkTheme,
-                                foamFrame = if (profile.enableFoamFrames) foamFrame else 0,
+                                foamFrame = 0,
                                 allowNightWindowGlow = profile.allowNightWindowGlow,
                                 drawProps = true,
                                 drawLandmarks = true
@@ -233,8 +215,10 @@ object ChunkedAtlasRenderer {
                                 ex = bounds.endX,
                                 ey = bounds.endY,
                                 darkTheme = darkTheme,
-                                foamFrame = if (profile.enableFoamFrames) foamFrame else 0
+                                foamFrame = 0
                             )
+                        } else {
+                            pxBuf.fill(0, 0, bmpW * bmpH)
                         }
                         AtlasMapLayer.UNDERGROUND -> if (derivedLayer != null) {
                             DsPixelChunkRasterizer.rasterizeUndergroundChunk(
@@ -247,6 +231,8 @@ object ChunkedAtlasRenderer {
                                 ey = bounds.endY,
                                 darkTheme = darkTheme
                             )
+                        } else {
+                            pxBuf.fill(0, 0, bmpW * bmpH)
                         }
                     }
                     raw.setPixels(pxBuf, 0, bmpW, 0, 0, bmpW, bmpH)

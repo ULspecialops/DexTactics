@@ -739,7 +739,7 @@ fun LivingDexTrackerSection(
                             Text(
                                 text = mon.id.toString(),
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 6.5.sp,
+                                fontSize = 8.5.sp,
                                 color = if (st.isCaughtOrShiny) borderColor else SlateMuted,
                                 textAlign = TextAlign.End,
                                 modifier = Modifier.align(Alignment.TopStart).padding(2.dp)
@@ -763,10 +763,14 @@ private fun GenCompletionChip(label: String, selected: Boolean, pct: Float, onCl
         shape = RoundedCornerShape(2.dp),
         color = if (selected) TacticalEmerald else ObsidianBg,
         border = BorderStroke(1.dp, if (selected) TacticalEmerald else TacticalBorder),
-        modifier = Modifier.heightIn(min = 32.dp).clickable(onClick = onClick)
+        modifier = Modifier.heightIn(min = 48.dp).clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, fontFamily = JetBrainsMonoFontFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface)
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(label, fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(2.dp))
             Box(modifier = Modifier.width(36.dp).height(3.dp).background(Color.Black.copy(alpha = 0.25f))) {
                 Box(modifier = Modifier.width(36.dp * pct.coerceIn(0f, 1f)).height(3.dp).background(if (selected) Color.White else TacticalEmerald))

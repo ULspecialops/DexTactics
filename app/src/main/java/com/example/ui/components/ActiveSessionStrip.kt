@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,12 +68,27 @@ fun ActiveSessionStrip(
     modifier: Modifier = Modifier
 ) {
     val expanded = wallet.sessionStripExpanded
-    val partyMembers = activeTeam?.members?.take(6).orEmpty()
-    val caughtCount = runEncounters.count {
-        it.runId == activeRun?.id && (it.status == NuzlockeEncounterStatus.CAUGHT || it.status == NuzlockeEncounterStatus.BOXED)
+    val partyMembers = remember(activeTeam) { activeTeam?.members?.take(6).orEmpty() }
+    val partyMaxHps = remember(partyMembers) {
+        partyMembers.map { m ->
+            com.example.domain.MainlineMechanics.calculateStats(
+                m.baseStats, m.ivs, m.evs, m.level, m.nature, m.pokemonId
+            ).hp.coerceAtLeast(1)
+        }
     }
-    val lostCount = runEncounters.count {
-        it.runId == activeRun?.id && it.status == NuzlockeEncounterStatus.DEAD
+    val (caughtCount, lostCount) = remember(runEncounters, activeRun?.id) {
+        val runId = activeRun?.id
+        if (runId == null) 0 to 0 else {
+            var caught = 0
+            var lost = 0
+            runEncounters.forEach { enc ->
+                if (enc.runId == runId) {
+                    if (enc.status == NuzlockeEncounterStatus.CAUGHT || enc.status == NuzlockeEncounterStatus.BOXED) caught++
+                    else if (enc.status == NuzlockeEncounterStatus.DEAD) lost++
+                }
+            }
+            caught to lost
+        }
     }
 
     Surface(
@@ -91,7 +107,7 @@ fun ActiveSessionStrip(
                     .clickable { onToggleExpanded(!expanded) }
                     .padding(horizontal = 10.dp, vertical = 4.dp)
                     .semantics {
-                        contentDescription = "Session bar: ${wallet.pokeDollars} Poke Dollars, ${wallet.totalBagItems} items. Tap to ${if (expanded) "collapse" else "expand"}."
+                        contentDescription = "Session bar: ${if (wallet.gmInfiniteMoney) "Infinite GM" else "${wallet.pokeDollars}"} Poke Dollars, ${wallet.totalBagItems} items. Tap to ${if (expanded) "collapse" else "expand"}."
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -102,7 +118,7 @@ fun ActiveSessionStrip(
                         .background(if (lostCount > 0) SensorCrimson else TacticalEmerald, RoundedCornerShape(1.dp))
                 )
                 Text(
-                    text = "$${wallet.pokeDollars}",
+                    text = if (wallet.gmInfiniteMoney) "GM ∞" else wallet.formattedBalance,
                     fontFamily = IbmPlexMonoFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -133,7 +149,7 @@ fun ActiveSessionStrip(
                     Text(
                         text = "${activeRun.name.take(10)} · ${caughtCount}C/${lostCount}K",
                         fontFamily = IbmPlexMonoFontFamily,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         color = if (lostCount > 0) SensorCrimson else IceWhite,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -142,7 +158,7 @@ fun ActiveSessionStrip(
                     Text(
                         text = "FREE PLAY",
                         fontFamily = IbmPlexMonoFontFamily,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         color = SlateMuted,
                         maxLines = 1
                     )
@@ -177,7 +193,7 @@ fun ActiveSessionStrip(
                         Text(
                             text = activeTeam?.name ?: "NO SAVED TEAM",
                             fontFamily = IbmPlexMonoFontFamily,
-                            fontSize = 9.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = IceWhite,
                             maxLines = 1,
@@ -188,15 +204,13 @@ fun ActiveSessionStrip(
                             Text(
                                 text = "Tap to create party",
                                 fontFamily = IbmPlexMonoFontFamily,
-                                fontSize = 9.sp,
+                                fontSize = 10.sp,
                                 color = SlateMuted
                             )
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                partyMembers.forEach { m ->
-                                    val max = com.example.domain.MainlineMechanics.calculateStats(
-                                        m.baseStats, m.ivs, m.evs, m.level, m.nature, m.pokemonId
-                                    ).hp.coerceAtLeast(1)
+                                partyMembers.forEachIndexed { idx, m ->
+                                    val max = partyMaxHps.getOrElse(idx) { 1 }
                                     val cur = m.currentHp.coerceIn(0, max)
                                     val ratio = cur.toFloat() / max.toFloat()
                                     val col = when {

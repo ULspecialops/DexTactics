@@ -200,10 +200,13 @@ object BattleAi {
 
                 // Evaluate matchup-aware switching out of terrible threats (never switch into Stealth Rock KO!)
                 if (benchIndices.isNotEmpty() && (foeHas4xThreat || worstIncomingPct >= 85.0) && bestScore < 110.0) {
+                    val owningRoster = if (mySide.trainers.isNotEmpty()) {
+                        mySide.trainers[mySide.trainerOwnerIndex(slot.position)].roster
+                    } else mySide.roster
                     var bestSwitchIdx: Int? = null
                     var bestSwitchScore = bestScore
                     for (bIdx in benchIndices) {
-                        val candidate = mySide.roster.getOrNull(bIdx) ?: continue
+                        val candidate = owningRoster.getOrNull(bIdx) ?: continue
                         val srChip = if (mySide.hazards.stealthRock && !BattleEffectsRegistry.ignoresHazardDamage(candidate)) {
                             MainlineMechanics.stealthRockDamage(candidate.maxHp, candidate.effectiveTypes, false)
                         } else 0

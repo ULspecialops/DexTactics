@@ -61,10 +61,13 @@ data class RecordedBattleOutcome(
 data class SessionWalletSnapshot(
     val pokeDollars: Int = DEFAULT_STARTING_DOLLARS,
     val bagCounts: Map<String, Int> = emptyMap(),
-    val sessionStripExpanded: Boolean = true
+    val sessionStripExpanded: Boolean = true,
+    val gmInfiniteMoney: Boolean = false
 ) {
     fun countOf(itemId: String): Int = bagCounts[itemId] ?: 0
     val totalBagItems: Int get() = bagCounts.values.sum()
+    val formattedBalance: String get() = if (gmInfiniteMoney) "∞" else "$$pokeDollars"
+    fun canAfford(price: Int): Boolean = gmInfiniteMoney || (price >= 0 && pokeDollars >= price)
 
     companion object {
         const val DEFAULT_STARTING_DOLLARS = 3000
@@ -79,17 +82,26 @@ data class SessionWalletSnapshot(
             return current.copy(pokeDollars = next)
         }
 
+        fun setDollars(current: SessionWalletSnapshot, amount: Int): SessionWalletSnapshot {
+            val next = amount.coerceIn(0, MAX_DOLLARS)
+            return current.copy(pokeDollars = next)
+        }
+
+        fun setGmInfiniteMoney(current: SessionWalletSnapshot, enabled: Boolean): SessionWalletSnapshot =
+            current.copy(gmInfiniteMoney = enabled)
+
         fun spendAndAddItem(
             current: SessionWalletSnapshot,
             itemName: String,
             price: Int
         ): SessionWalletSnapshot? {
-            if (price < 0 || current.pokeDollars < price) return null
+            if (price < 0 || (!current.gmInfiniteMoney && current.pokeDollars < price)) return null
             val key = itemKey(itemName)
             val prevQty = current.bagCounts[key] ?: 0
             val nextQty = (prevQty + 1).coerceAtMost(MAX_ITEM_STACK)
+            val nextDollars = if (current.gmInfiniteMoney) current.pokeDollars else (current.pokeDollars - price).coerceAtLeast(0)
             return current.copy(
-                pokeDollars = (current.pokeDollars - price).coerceAtLeast(0),
+                pokeDollars = nextDollars,
                 bagCounts = current.bagCounts + (key to nextQty)
             )
         }

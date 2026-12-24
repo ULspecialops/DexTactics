@@ -124,28 +124,15 @@ class PooledFogSurface(val widthTiles: Int, val heightTiles: Int, val cellPx: In
 }
 
 object RegionBitmapRenderer {
-    private val mipCache = object : LruCache<String, ImageBitmap>(18) {}
+    private const val MAX_MIP_CACHE_BYTES = 24 * 1024 * 1024
+    private val mipCache = object : LruCache<String, ImageBitmap>(MAX_MIP_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            (value.width * value.height * 4).coerceAtLeast(1)
+    }
     private val previewCache = object : LruCache<String, ImageBitmap>(20) {}
     private val opaqueBaseCache = object : LruCache<String, ImageBitmap>(12) {}
 
-    // Reusable raw bitmap pool to cut GC pressure on repeated region renders
-    private val bitmapPoolLock = Any()
-    private val bitmapPool = ArrayDeque<Bitmap>(6)
-
     private fun obtainBitmap(width: Int, height: Int): Bitmap {
-        synchronized(bitmapPoolLock) {
-            val iter = bitmapPool.iterator()
-            while (iter.hasNext()) {
-                val candidate = iter.next()
-                if (!candidate.isRecycled && candidate.isMutable &&
-                    candidate.width == width && candidate.height == height
-                ) {
-                    iter.remove()
-                    candidate.eraseColor(Color.TRANSPARENT)
-                    return candidate
-                }
-            }
-        }
         return Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
     }
 
@@ -257,11 +244,8 @@ object RegionBitmapRenderer {
 
     /** Clears high-res caches safely under memory pressure while keeping tiny previews warm. */
     fun trimMemory() {
-        mipCache.trimToSize(6)
+        mipCache.trimToSize(MAX_MIP_CACHE_BYTES / 3)
         opaqueBaseCache.trimToSize(4)
-        synchronized(bitmapPoolLock) {
-            bitmapPool.clear()
-        }
     }
 
     private fun mipKey(region: TtrpgRegion, pinCount: Int, lod: MapLod, darkTheme: Boolean): String =

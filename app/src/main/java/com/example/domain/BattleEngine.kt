@@ -57,15 +57,17 @@ object BattleEngine {
         val effPower = BattleMoveHelpers.resolveEffectivePower(move, attacker, defender, field)
         val fixedDmg = BattleMoveHelpers.fixedDamageOverride(move, attacker, defender)
         if (fixedDmg != null) {
-            val rolls = List(16) { fixedDmg }
-            val maxPct = (fixedDmg * 100.0 / defender.maxHp.coerceAtLeast(1)).coerceAtLeast(0.0)
+            val eff = MainlineMechanics.effectiveness(effMoveType, defender.effectiveTypes)
+            val adjFixed = if (eff == 0.0) 0 else fixedDmg
+            val rolls = List(16) { adjFixed }
+            val maxPct = (adjFixed * 100.0 / defender.maxHp.coerceAtLeast(1)).coerceAtLeast(0.0)
             return DamageResult(
                 rolls = rolls,
-                minDamage = fixedDmg,
-                maxDamage = fixedDmg,
+                minDamage = adjFixed,
+                maxDamage = adjFixed,
                 minPercent = maxPct,
                 maxPercent = maxPct,
-                typeEffectiveness = 1.0,
+                typeEffectiveness = eff,
                 stabMultiplier = 1.0,
                 weatherMultiplier = 1.0,
                 terrainMultiplier = 1.0,
@@ -73,10 +75,14 @@ object BattleEngine {
                 itemMultiplier = 1.0,
                 burnApplied = false,
                 screenApplied = false,
-                koSummary = if (fixedDmg >= defender.currentHp) "Guaranteed KO" else "Fixed $fixedDmg HP",
+                koSummary = when {
+                    eff == 0.0 -> "No effect"
+                    adjFixed >= defender.currentHp -> "Guaranteed KO"
+                    else -> "Fixed $adjFixed HP"
+                },
                 isStatusMove = false,
-                formulaBreakdown = "Fixed damage ($fixedDmg HP)",
-                ohkoChancePct = if (fixedDmg >= defender.currentHp) 100 else 0
+                formulaBreakdown = if (eff == 0.0) "Immune (0 dmg)" else "Fixed damage ($adjFixed HP)",
+                ohkoChancePct = if (adjFixed >= defender.currentHp && eff > 0.0) 100 else 0
             )
         }
         val screen = defenderSide.auroraVeilTurns > 0 ||
@@ -316,14 +322,14 @@ object BattleEngine {
                     }
                     bannerText = "${u.name}: Intimidate!"
                 }
-                "drought" -> { field = field.copy(weather = Weather.SUN); log("${u.name}'s Drought made the sunlight harsh!", BattleEventTone.ABILITY); bannerText = "Drought · Harsh Sun" }
-                "drizzle" -> { field = field.copy(weather = Weather.RAIN); log("${u.name}'s Drizzle made it rain!", BattleEventTone.ABILITY); bannerText = "Drizzle · Rain" }
-                "sand-stream" -> { field = field.copy(weather = Weather.SAND); log("${u.name}'s Sand Stream kicked up a sandstorm!", BattleEventTone.ABILITY); bannerText = "Sand Stream" }
-                "snow-warning" -> { field = field.copy(weather = Weather.SNOW); log("${u.name}'s Snow Warning started a snowstorm!", BattleEventTone.ABILITY); bannerText = "Snow Warning" }
-                "electric-surge" -> { field = field.copy(terrain = Terrain.ELECTRIC); log("${u.name}'s Electric Surge electrified the field!", BattleEventTone.ABILITY) }
-                "grassy-surge" -> { field = field.copy(terrain = Terrain.GRASSY); log("${u.name}'s Grassy Surge grew lush grass!", BattleEventTone.ABILITY) }
-                "psychic-surge" -> { field = field.copy(terrain = Terrain.PSYCHIC); log("${u.name}'s Psychic Surge made the field eerie!", BattleEventTone.ABILITY) }
-                "misty-surge" -> { field = field.copy(terrain = Terrain.MISTY); log("${u.name}'s Misty Surge shrouded the field!", BattleEventTone.ABILITY) }
+                "drought" -> { field = field.copy(weather = Weather.SUN, weatherTurnsLeft = 5); log("${u.name}'s Drought made the sunlight harsh!", BattleEventTone.ABILITY); bannerText = "Drought · Harsh Sun" }
+                "drizzle" -> { field = field.copy(weather = Weather.RAIN, weatherTurnsLeft = 5); log("${u.name}'s Drizzle made it rain!", BattleEventTone.ABILITY); bannerText = "Drizzle · Rain" }
+                "sand-stream" -> { field = field.copy(weather = Weather.SAND, weatherTurnsLeft = 5); log("${u.name}'s Sand Stream kicked up a sandstorm!", BattleEventTone.ABILITY); bannerText = "Sand Stream" }
+                "snow-warning" -> { field = field.copy(weather = Weather.SNOW, weatherTurnsLeft = 5); log("${u.name}'s Snow Warning started a snowstorm!", BattleEventTone.ABILITY); bannerText = "Snow Warning" }
+                "electric-surge" -> { field = field.copy(terrain = Terrain.ELECTRIC, terrainTurnsLeft = 5); log("${u.name}'s Electric Surge electrified the field!", BattleEventTone.ABILITY) }
+                "grassy-surge" -> { field = field.copy(terrain = Terrain.GRASSY, terrainTurnsLeft = 5); log("${u.name}'s Grassy Surge grew lush grass!", BattleEventTone.ABILITY) }
+                "psychic-surge" -> { field = field.copy(terrain = Terrain.PSYCHIC, terrainTurnsLeft = 5); log("${u.name}'s Psychic Surge made the field eerie!", BattleEventTone.ABILITY) }
+                "misty-surge" -> { field = field.copy(terrain = Terrain.MISTY, terrainTurnsLeft = 5); log("${u.name}'s Misty Surge shrouded the field!", BattleEventTone.ABILITY) }
             }
         }
 
@@ -422,17 +428,19 @@ object BattleEngine {
         }
 
         // 2. Handle Terastallization flags before moves resolve
-        for (slot in state.activeSlots()) {
-            val action = actions[slot] ?: continue
-            if (action is BattleAction.UseMove && action.terastallize) {
-                val side = getSide(slot.side)
-                val u = getUnit(slot) ?: continue
-                val tera = u.teraType ?: continue
-                if (!side.hasUsedTera && !u.isFainted) {
-                    setUnit(slot, u.copy(isTerastallized = true))
-                    setSide(getSide(slot.side).copy(hasUsedTera = true))
-                    teraSlots.add(slot)
-                    log("${u.name} Terastallized into ${tera.displayName} type!", BattleEventTone.TERA)
+        if (state.ruleset.allowTerastallization) {
+            for (slot in state.activeSlots()) {
+                val action = actions[slot] ?: continue
+                if (action is BattleAction.UseMove && action.terastallize) {
+                    val side = getSide(slot.side)
+                    val u = getUnit(slot) ?: continue
+                    val tera = u.teraType ?: continue
+                    if (!side.hasUsedTera && !u.isFainted) {
+                        setUnit(slot, u.copy(isTerastallized = true))
+                        setSide(getSide(slot.side).copy(hasUsedTera = true))
+                        teraSlots.add(slot)
+                        log("${u.name} Terastallized into ${tera.displayName} type!", BattleEventTone.TERA)
+                    }
                 }
             }
         }
@@ -490,8 +498,9 @@ object BattleEngine {
             val move = atk.moves.getOrNull(actualMoveIndex) ?: continue
             val spec = move.effectSpec
 
-            // Mark unit as having acted this turn
-            setUnit(actorSlot, atk.copy(hasActedThisTurn = true))
+            // Mark unit as having acted this turn and expire any previous turn's Destiny Bond
+            atk = atk.copy(hasActedThisTurn = true, destinyBondActive = false)
+            setUnit(actorSlot, atk)
 
             // Flinch check (before moving)
             if (atk.flinched) {
@@ -534,17 +543,17 @@ object BattleEngine {
                     forceThaw == true || move.type == PokeType.FIRE || spec.thawsUser -> true
                     forceThaw == false -> false
                     state.ruleset.useRevisedFreeze -> {
-                        val turnsFrozen = atk.sleepTurnsLeft // reuse counter if set by freeze timer
+                        val turnsFrozen = atk.freezeTurns
                         nextInt(1000) < BattleRulesetHelper.championsFreezeThawPermille(turnsFrozen)
                     }
                     else -> nextInt(100) < 20
                 }
                 if (thaws) {
-                    atk = getUnit(actorSlot)!!.copy(status = MajorStatus.NONE, sleepTurnsLeft = 0)
+                    atk = getUnit(actorSlot)!!.copy(status = MajorStatus.NONE, freezeTurns = 0)
                     setUnit(actorSlot, atk)
                     log(if (forceThaw == true) "[GM] ${atk.name} thawed out!" else "${atk.name} thawed out!", BattleEventTone.STATUS)
                 } else {
-                    setUnit(actorSlot, getUnit(actorSlot)!!.copy(sleepTurnsLeft = atk.sleepTurnsLeft + 1))
+                    setUnit(actorSlot, getUnit(actorSlot)!!.copy(freezeTurns = atk.freezeTurns + 1))
                     log("${atk.name} is frozen solid!", BattleEventTone.STATUS)
                     continue
                 }
@@ -826,12 +835,12 @@ object BattleEngine {
                     continue
                 }
                 spec.weatherToSet?.let { w ->
-                    field = field.copy(weather = w)
+                    field = field.copy(weather = w, weatherTurnsLeft = if (w == Weather.NONE) 0 else 5)
                     log("The weather changed to ${w.label}!", BattleEventTone.STATUS)
                     continue
                 }
                 spec.terrainToSet?.let { t ->
-                    field = field.copy(terrain = t)
+                    field = field.copy(terrain = t, terrainTurnsLeft = if (t == Terrain.NONE) 0 else 5)
                     log("The battlefield turned into ${t.label} Terrain!", BattleEventTone.STATUS)
                     continue
                 }
@@ -1088,10 +1097,11 @@ object BattleEngine {
                 val targetSlot = resolveSingleTarget(action.targetSlot)
                 val targetUnit = targetSlot?.let { getUnit(it) }
                 if (opp.futureSightTurns > 0) {
-                    log("But it failed! Future Sight is already foresaw.", BattleEventTone.NEUTRAL)
+                    log("But it failed! Future Sight is already foreseen.", BattleEventTone.NEUTRAL)
                 } else {
                     val projected = if (targetUnit != null) {
-                        previewDamage(atk, targetUnit, move, field, opp, isDoubles = isDoubles, attackerSide = getSide(actorSlot.side)).rolls[8]
+                        val neutralProxy = targetUnit.copy(types = listOf(PokeType.NORMAL), isTerastallized = false, teraType = null)
+                        previewDamage(atk, neutralProxy, move, field, opp, isDoubles = isDoubles, attackerSide = getSide(actorSlot.side)).rolls[8]
                     } else 60
                     setSide(opp.copy(futureSightTurns = 3, futureSightDamage = projected.coerceAtLeast(1)))
                     log("${atk.name} foresaw an attack!", BattleEventTone.STATUS)
@@ -1099,12 +1109,12 @@ object BattleEngine {
                 continue
             }
 
-            // Sucker Punch check: fails if target isn't selecting a damaging move
+            // Sucker Punch check: fails if target isn't selecting a damaging move or already acted this turn
             if (spec.requiresTargetAttacking) {
                 val checkSlot = resolveSingleTarget(action.targetSlot)
                 val foeAct = checkSlot?.let { actions[it] }
                 val foeUnit = checkSlot?.let { getUnit(it) }
-                val isAttacking = foeAct is BattleAction.UseMove && foeUnit != null &&
+                val isAttacking = foeAct is BattleAction.UseMove && foeUnit != null && !foeUnit.hasActedThisTurn &&
                     foeUnit.moves.getOrNull(foeAct.moveIndex)?.category != MoveCategory.STATUS
                 if (!isAttacking) {
                     log("But it failed! Target wasn't preparing an attack.", BattleEventTone.NEUTRAL)
@@ -1206,6 +1216,14 @@ object BattleEngine {
                             applyStageChange(defSlot, BattleStatKind.ATK, 1, abName)
                             continue
                         }
+                        "motor-drive" -> {
+                            applyStageChange(defSlot, BattleStatKind.SPE, 1, abName)
+                            continue
+                        }
+                        "well-baked-body" -> {
+                            applyStageChange(defSlot, BattleStatKind.DEF, 2, abName)
+                            continue
+                        }
                     }
                     log("${def.name}'s $abName negated ${move.displayName}!", BattleEventTone.ABILITY)
                     continue
@@ -1249,11 +1267,11 @@ object BattleEngine {
                     val atkStage = if (move.category == MoveCategory.PHYSICAL) atk.stageAtk else atk.stageSpa
                     val defStage = if (move.category == MoveCategory.PHYSICAL) def.stageDef else def.stageSpd
                     val screenActive = defSide.auroraVeilTurns > 0 ||
-                        (move.category == MoveCategory.PHYSICAL && defSide.reflectTurns > 0) ||
-                        (move.category == MoveCategory.SPECIAL && defSide.lightScreenTurns > 0)
+                        ((move.category == MoveCategory.PHYSICAL || spec.targetsPhysicalDef) && defSide.reflectTurns > 0) ||
+                        (move.category == MoveCategory.SPECIAL && !spec.targetsPhysicalDef && defSide.lightScreenTurns > 0)
                     val (ruinAtk, ruinDef) = ruinMultipliers(atk, def, move.category)
                     val atkStatKind = if (move.category == MoveCategory.PHYSICAL) BattleStatKind.ATK else BattleStatKind.SPA
-                    val defStatKind = if (move.category == MoveCategory.PHYSICAL) BattleStatKind.DEF else BattleStatKind.SPD
+                    val defStatKind = if (move.category == MoveCategory.PHYSICAL || spec.targetsPhysicalDef) BattleStatKind.DEF else BattleStatKind.SPD
                     val atkStatsAdj = atk.stats.let { st ->
                         val flat = state.gm.flatDeltaFor(actorSlot, atkStatKind)
                         if (flat == 0) st
@@ -1275,7 +1293,7 @@ object BattleEngine {
                     val (atkPair, defPair) = BattleMoveHelpers.resolveCalcStats(move, atk, def, atkStatsAdj, defStatsAdj)
 
                     val dmgResult = if (fixedDmg != null) {
-                        val eff = if (spec.isFinalGambit) 1.0 else MainlineMechanics.effectiveness(effMoveType, def.effectiveTypes)
+                        val eff = MainlineMechanics.effectiveness(effMoveType, def.effectiveTypes)
                         DamageResult(
                             rolls = List(16) { if (eff == 0.0) 0 else fixedDmg },
                             minDamage = if (eff == 0.0) 0 else fixedDmg,
@@ -1355,7 +1373,8 @@ object BattleEngine {
                         dealt = (def.maxHp / 8).coerceAtLeast(1)
                     }
                     if (spec.isFinalGambit) {
-                        setUnit(actorSlot, atk.copy(currentHp = 0))
+                        atk = atk.copy(currentHp = 0)
+                        setUnit(actorSlot, atk)
                         log("${atk.name} sacrificed itself for Final Gambit!", BattleEventTone.KO)
                     }
                     val bypassesSub = BattleEffectsRegistry.isSoundMove(move.apiName)
@@ -1364,7 +1383,6 @@ object BattleEngine {
                         val newSub = (def.substituteHp - dealt).coerceAtLeast(0)
                         def = def.copy(substituteHp = newSub)
                         hitsLanded++
-                        totalDealtByAttack += dealt
                         if (newSub == 0) {
                             subBrokenThisMove = true
                             log("${def.name}'s Substitute took the hit and broke!", BattleEventTone.STATUS)
@@ -1372,27 +1390,30 @@ object BattleEngine {
                             log("${def.name}'s Substitute absorbed $dealt damage ($newSub HP left).", BattleEventTone.STATUS)
                         }
                         setUnit(defSlot, def)
+                        setUnit(actorSlot, atk)
                         continue
                     }
 
-                    val wasFullHp = def.currentHp >= def.maxHp
+                    val hpBefore = def.currentHp
+                    val wasFullHp = hpBefore >= def.maxHp
                     when {
-                        def.activeItem == HeldItem.FOCUS_SASH && wasFullHp && dealt >= def.currentHp -> {
-                            dealt = (def.currentHp - 1).coerceAtLeast(0)
+                        def.activeItem == HeldItem.FOCUS_SASH && wasFullHp && dealt >= hpBefore -> {
+                            dealt = (hpBefore - 1).coerceAtLeast(0)
                             def = def.copy(currentHp = 1, itemConsumed = true)
                             log("${def.name} hung on using its Focus Sash!", BattleEventTone.ITEM)
                         }
-                        BattleEffectsRegistry.isSturdy(def.ability) && wasFullHp && dealt >= def.currentHp -> {
-                            dealt = (def.currentHp - 1).coerceAtLeast(0)
+                        BattleEffectsRegistry.isSturdy(def.ability) && wasFullHp && dealt >= hpBefore -> {
+                            dealt = (hpBefore - 1).coerceAtLeast(0)
                             def = def.copy(currentHp = 1)
                             log("${def.name} endured the hit with Sturdy!", BattleEventTone.ABILITY)
                         }
                         else -> {
-                            def = def.copy(currentHp = (def.currentHp - dealt).coerceAtLeast(0))
+                            def = def.copy(currentHp = (hpBefore - dealt).coerceAtLeast(0))
                         }
                     }
+                    val actualDealt = (hpBefore - def.currentHp).coerceAtLeast(0)
                     hitsLanded++
-                    totalDealtByAttack += dealt
+                    totalDealtByAttack += actualDealt
                     hitSlots.add(defSlot)
 
                     val pct = "%.1f".format(dealt * 100.0 / def.maxHp)
@@ -1441,8 +1462,11 @@ object BattleEngine {
                             val chip = (atk.maxHp / 6).coerceAtLeast(1)
                             atk = atk.copy(currentHp = (atk.currentHp - chip).coerceAtLeast(0))
                             log("${atk.name} was hurt by Rocky Helmet (-$chip HP)!", BattleEventTone.ITEM)
+                            if (atk.isFainted) {
+                                log("${atk.name} fainted!", BattleEventTone.KO)
+                            }
                         }
-                        if (BattleEffectsRegistry.hasFlameBody(def.ability) && statusImmunityReason(atk, MajorStatus.BURN) == null && nextInt(100) < 30) {
+                        if (!atk.isFainted && BattleEffectsRegistry.hasFlameBody(def.ability) && statusImmunityReason(atk, MajorStatus.BURN) == null && nextInt(100) < 30) {
                             atk = atk.copy(status = MajorStatus.BURN)
                             log("${atk.name} was burned by ${def.name}'s Flame Body!", BattleEventTone.ABILITY)
                         }
@@ -1765,7 +1789,29 @@ object BattleEngine {
             lightScreenTurns = (sB.lightScreenTurns - 1).coerceAtLeast(0),
             auroraVeilTurns = (sB.auroraVeilTurns - 1).coerceAtLeast(0)
         )
+        var nextWeather = field.weather
+        var nextWeatherTurns = field.weatherTurnsLeft
+        if (field.weatherTurnsLeft > 0) {
+            nextWeatherTurns = field.weatherTurnsLeft - 1
+            if (nextWeatherTurns == 0 && field.weather != Weather.NONE) {
+                log("The ${field.weather.label.lowercase()} subsided.", BattleEventTone.STATUS)
+                nextWeather = Weather.NONE
+            }
+        }
+        var nextTerrain = field.terrain
+        var nextTerrainTurns = field.terrainTurnsLeft
+        if (field.terrainTurnsLeft > 0) {
+            nextTerrainTurns = field.terrainTurnsLeft - 1
+            if (nextTerrainTurns == 0 && field.terrain != Terrain.NONE) {
+                log("The ${field.terrain.label} Terrain faded.", BattleEventTone.STATUS)
+                nextTerrain = Terrain.NONE
+            }
+        }
         field = field.copy(
+            weather = nextWeather,
+            weatherTurnsLeft = nextWeatherTurns,
+            terrain = nextTerrain,
+            terrainTurnsLeft = nextTerrainTurns,
             trickRoomTurns = (field.trickRoomTurns - 1).coerceAtLeast(0),
             turnNumber = field.turnNumber + 1
         )
@@ -1966,22 +2012,44 @@ object BattleEngine {
                     }
                     if (oppSideId == BattleSideId.SIDE_A) sA = opp else sB = opp
                 }
-                "drought" -> { field = field.copy(weather = Weather.SUN); log("${finalUnit.name}'s Drought made the sunlight harsh!", BattleEventTone.ABILITY) }
-                "drizzle" -> { field = field.copy(weather = Weather.RAIN); log("${finalUnit.name}'s Drizzle made it rain!", BattleEventTone.ABILITY) }
-                "sand-stream" -> { field = field.copy(weather = Weather.SAND); log("${finalUnit.name}'s Sand Stream kicked up a sandstorm!", BattleEventTone.ABILITY) }
-                "snow-warning" -> { field = field.copy(weather = Weather.SNOW); log("${finalUnit.name}'s Snow Warning started a snowstorm!", BattleEventTone.ABILITY) }
-                "electric-surge" -> { field = field.copy(terrain = Terrain.ELECTRIC); log("${finalUnit.name}'s Electric Surge electrified the field!", BattleEventTone.ABILITY) }
-                "grassy-surge" -> { field = field.copy(terrain = Terrain.GRASSY); log("${finalUnit.name}'s Grassy Surge grew lush grass!", BattleEventTone.ABILITY) }
-                "psychic-surge" -> { field = field.copy(terrain = Terrain.PSYCHIC); log("${finalUnit.name}'s Psychic Surge made the field eerie!", BattleEventTone.ABILITY) }
-                "misty-surge" -> { field = field.copy(terrain = Terrain.MISTY); log("${finalUnit.name}'s Misty Surge shrouded the field!", BattleEventTone.ABILITY) }
+                "drought" -> { field = field.copy(weather = Weather.SUN, weatherTurnsLeft = 5); log("${finalUnit.name}'s Drought made the sunlight harsh!", BattleEventTone.ABILITY) }
+                "drizzle" -> { field = field.copy(weather = Weather.RAIN, weatherTurnsLeft = 5); log("${finalUnit.name}'s Drizzle made it rain!", BattleEventTone.ABILITY) }
+                "sand-stream" -> { field = field.copy(weather = Weather.SAND, weatherTurnsLeft = 5); log("${finalUnit.name}'s Sand Stream kicked up a sandstorm!", BattleEventTone.ABILITY) }
+                "snow-warning" -> { field = field.copy(weather = Weather.SNOW, weatherTurnsLeft = 5); log("${finalUnit.name}'s Snow Warning started a snowstorm!", BattleEventTone.ABILITY) }
+                "electric-surge" -> { field = field.copy(terrain = Terrain.ELECTRIC, terrainTurnsLeft = 5); log("${finalUnit.name}'s Electric Surge electrified the field!", BattleEventTone.ABILITY) }
+                "grassy-surge" -> { field = field.copy(terrain = Terrain.GRASSY, terrainTurnsLeft = 5); log("${finalUnit.name}'s Grassy Surge grew lush grass!", BattleEventTone.ABILITY) }
+                "psychic-surge" -> { field = field.copy(terrain = Terrain.PSYCHIC, terrainTurnsLeft = 5); log("${finalUnit.name}'s Psychic Surge made the field eerie!", BattleEventTone.ABILITY) }
+                "misty-surge" -> { field = field.copy(terrain = Terrain.MISTY, terrainTurnsLeft = 5); log("${finalUnit.name}'s Misty Surge shrouded the field!", BattleEventTone.ABILITY) }
             }
+        } else if (finalUnit != null && finalUnit.isFainted) {
+            log("${finalUnit.name} fainted from entry hazards!", BattleEventTone.KO)
         }
 
-        val remaining = state.forcedSwitchSlots.filterNot { it == slotId }
+        val winner = when {
+            sA.allFainted && sB.allFainted -> BattleSideId.SIDE_A
+            sB.allFainted -> BattleSideId.SIDE_A
+            sA.allFainted -> BattleSideId.SIDE_B
+            else -> state.winner
+        }
+        if (winner != null && state.winner == null) {
+            val winLabel = if (winner == BattleSideId.SIDE_A) sA.trainerLabel else sB.trainerLabel
+            log("$winLabel wins the battle!", BattleEventTone.KO)
+        }
+
+        val remaining = if (winner != null) {
+            emptyList()
+        } else {
+            val base = state.forcedSwitchSlots.filterNot { it == slotId }
+            val switchSide = if (slotId.side == BattleSideId.SIDE_A) sA else sB
+            if (finalUnit != null && finalUnit.isFainted && switchSide.healthyBenchForPosition(slotId.position, format).isNotEmpty()) {
+                base + slotId
+            } else base
+        }
         return state.copy(
             sideA = sA,
             sideB = sB,
             field = field,
+            winner = winner,
             forcedSwitchSlots = remaining,
             events = evs + state.events,
             nextEventId = evId

@@ -1,5 +1,5 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,7 +15,9 @@ jobs:
       - run: cp .env.example .env
       - run: keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - run: ./gradlew :app:testDebugUnitTest
+      - run: ./gradlew :app:lintDebug
       - run: ./gradlew :app:assembleDebug
+      - run: ./gradlew :app:minifyReleaseWithR8
       - uses: actions/upload-artifact@v4
         with:
           name: app

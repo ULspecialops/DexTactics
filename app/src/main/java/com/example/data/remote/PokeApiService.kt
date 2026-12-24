@@ -230,10 +230,34 @@ interface PokeApiService {
         private const val CACHE_SIZE_BYTES = 20L * 1024L * 1024L // 20 MB HTTP disk cache
 
         fun create(context: Context? = null): PokeApiService {
+            val retryInterceptor = Interceptor { chain ->
+                val request = chain.request()
+                var attempt = 0
+                val maxRetries = 2
+                var response = chain.proceed(request)
+                while ((response.code == 429 || response.code in 500..599) && attempt < maxRetries) {
+                    val retryAfterSec = response.header("Retry-After")?.toLongOrNull()
+                    val delayMs = (retryAfterSec?.times(1000L) ?: (350L shl attempt)).coerceIn(250L, 4000L)
+                    response.close()
+                    attempt++
+                    try {
+                        Thread.sleep(delayMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw java.io.InterruptedIOException("PokeAPI retry interrupted")
+                    }
+                    response = chain.proceed(request)
+                }
+                response
+            }
+
             val builder = OkHttpClient.Builder()
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(18, TimeUnit.SECONDS)
+                .writeTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(45, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
+                .addInterceptor(retryInterceptor)
 
             if (context != null) {
                 val cacheDir = File(context.applicationContext.cacheDir, "pokeapi_http_cache")

@@ -65,8 +65,9 @@ object AtlasPngExporter {
             drawLandmarks = true
         )
 
-        val bmp = Bitmap.createBitmap(pixels, wPx, hPx, Bitmap.Config.ARGB_8888)
-            .copy(Bitmap.Config.ARGB_8888, true)
+        val rawBmp = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
+        rawBmp.setPixels(pixels, 0, wPx, 0, 0, wPx, hPx)
+        val bmp = rawBmp
 
         if (options.includeGrid || options.includeLabels) {
             val canvas = Canvas(bmp)
@@ -156,6 +157,9 @@ object AtlasPngExporter {
     }
 
     fun launchShareSheet(context: Context, uri: Uri, title: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && uri.scheme == "file") {
+            return
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -177,18 +181,24 @@ object AtlasPngExporter {
                 }
             }
         }
-        for (pass in 0 until 3) {
-            for (y in 0 until h) {
-                for (x in 0 until w) {
-                    val i = y * w + x
-                    if (dist[i] == 0) continue
-                    var minN = dist[i]
-                    if (x > 0) minN = minOf(minN, dist[i - 1] + 1)
-                    if (x < w - 1) minN = minOf(minN, dist[i + 1] + 1)
-                    if (y > 0) minN = minOf(minN, dist[i - w] + 1)
-                    if (y < h - 1) minN = minOf(minN, dist[i + w] + 1)
-                    dist[i] = minN.coerceAtMost(4)
-                }
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val i = y * w + x
+                if (dist[i] == 0) continue
+                var minN = dist[i]
+                if (x > 0) minN = minOf(minN, dist[i - 1] + 1)
+                if (y > 0) minN = minOf(minN, dist[i - w] + 1)
+                dist[i] = minN.coerceAtMost(4)
+            }
+        }
+        for (y in h - 1 downTo 0) {
+            for (x in w - 1 downTo 0) {
+                val i = y * w + x
+                if (dist[i] == 0) continue
+                var minN = dist[i]
+                if (x < w - 1) minN = minOf(minN, dist[i + 1] + 1)
+                if (y < h - 1) minN = minOf(minN, dist[i + w] + 1)
+                dist[i] = minN.coerceAtMost(4)
             }
         }
         return dist

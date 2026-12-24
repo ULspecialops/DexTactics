@@ -96,9 +96,9 @@ fun DexTacticsTheme(
     content: @Composable () -> Unit
 ) {
     val curDensity = LocalDensity.current
-    val adjustedDensity = if (largeText) {
-        Density(curDensity.density, curDensity.fontScale * 1.18f)
-    } else curDensity
+    val adjustedDensity = androidx.compose.runtime.remember(curDensity.density, curDensity.fontScale, largeText) {
+        if (largeText) Density(curDensity.density, curDensity.fontScale * 1.18f) else curDensity
+    }
     val palette = if (darkTheme) ObsidianDarkDexColors else LightDexColors
     CompositionLocalProvider(
         LocalDensity provides adjustedDensity,

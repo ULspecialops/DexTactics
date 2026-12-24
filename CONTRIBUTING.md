@@ -11,10 +11,10 @@ Thank you for helping improve DexTactics. This project is strictly offline-first
 
 ## Room Database Migrations
 
-DexTactics is currently on **Room schema v11** (20 entities, including FTS4 search).
+DexTactics is currently on **Room schema v14** (30 entities, including FTS4 search).
 
 1. Never use destructive fallback migrations for user data.
-2. Add an explicit `Migration(from, to)` object in `AppDatabase.kt` and register it in the builder.
+2. Add an explicit `Migration(from, to)` object in `DexDatabase.kt` and register it in the builder.
 3. Add or update assertions in `RoomMigrationTest.kt` to verify column defaults, indexes, and preserved rows.
 
 ## Verification

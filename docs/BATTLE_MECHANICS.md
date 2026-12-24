@@ -5,12 +5,12 @@ DexTactics includes a deterministic, offline tactical battle simulator supportin
 ## Formats & Rulesets
 
 - **Formats**: `1v1 Singles`, `2v2 Doubles`, `Multi` (shared-side trainers with independent benches), and custom GM encounters.
-- **Rulesets**: Supports main-series damage formulas, STAB, type effectiveness, weather/terrain multipliers, entry hazards (e.g. Stealth Rock), ability triggers, status conditions, and Champions stat scaling where configured.
+- **Rulesets**: Supports main-series damage formulas, STAB, type effectiveness, weather/terrain multipliers, grounding checks, entry hazards (e.g. Stealth Rock), ability triggers, status conditions, and Terastallization.
 - **Turn Resolution**: Moves are queued per active slot (`A1`, `A2`, `B1`, `B2`), ordered by priority and computed Speed, and resolved deterministically via `BattleEngine.resolveTurn`.
 
 ## Determinism, RNG & Undo
 
-- **Seeded RNG**: Each match tracks its deterministic RNG state so saved replays reproduce turn outcomes identically.
+- **Seeded RNG**: Each live match tracks its deterministic RNG state across turns and Undo snapshots. Saved replays exported via `ReplayCodec` persist flattened turn-by-turn event logs (`dextactics-replay-v1`) rather than full state snapshots.
 - **Undo**: Stepping back restores the prior turn snapshot cleanly before committing further actions.
 - **Outcome Tracking**: `MatchOutcomeTracker` commits W/L and KO deltas to the offline Trainer Card **exactly once** per completed battle. Starting a rematch resets the tracker so repeated wins are counted accurately without double-counting the previous finish.
 - **Automatic Badge Unlocks**: Battles initiated from an Atlas `GYM` or `LEAGUE` pin carry a `PendingGymBadge`. Defeating the leader unlocks that badge in the Badge Case on the first victory.

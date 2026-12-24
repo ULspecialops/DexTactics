@@ -1005,9 +1005,14 @@ private fun LiveBattleArena(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                        // Subtle flat translucent readability scrim (no vertical gradient)
+                        // Theme-aware flat translucent readability scrim (no vertical gradient)
+                        val scrimColor = if (com.example.ui.theme.LocalDexColors.current.isDark) {
+                            Color.Black.copy(alpha = 0.34f)
+                        } else {
+                            Color.White.copy(alpha = 0.16f)
+                        }
                         Box(
-                            modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.16f))
+                            modifier = Modifier.fillMaxSize().background(scrimColor)
                         )
                         // Weather + Terrain Dynamic Pixel Canvas Overlay (draw-phase deferred)
                         com.example.ui.components.PixelBattleWeatherAndTerrainOverlay(
@@ -1382,23 +1387,37 @@ private fun LiveBattleArena(
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             pair.forEachIndexed { colIdx, move ->
                                                 val moveIdx = rowIdx * 2 + colIdx
-                                                val blockReason = BattleEngine.isMoveBlockedForUnit(selectingUnit, moveIdx)
+                                                val blockReason = remember(selectingUnit, moveIdx) {
+                                                    BattleEngine.isMoveBlockedForUnit(selectingUnit, moveIdx)
+                                                }
                                                 val isLockedOut = blockReason != null
                                                 val pending = state.pendingActions[selectingSlot]
                                                 val isPicked = pending is BattleAction.UseMove && pending.moveIndex == moveIdx
                                                 val supportLvl = move.supportLevel
-                                                val preview = if (state.showDamagePreview && targetUnit != null && (move.power ?: 0) > 0) {
-                                                    BattleEngine.previewDamage(
-                                                        attacker = selectingUnit,
-                                                        defender = targetUnit,
-                                                        move = move,
-                                                        field = state.field,
-                                                        defenderSide = targetSide,
-                                                        terastallizeNow = wantTera,
-                                                        isDoubles = isDoubles && move.isSpreadMove,
-                                                        attackerSide = selectingSide
-                                                    )
-                                                } else null
+                                                val preview = remember(
+                                                    state.showDamagePreview,
+                                                    selectingUnit,
+                                                    targetUnit,
+                                                    move,
+                                                    state.field,
+                                                    targetSide,
+                                                    wantTera,
+                                                    isDoubles,
+                                                    selectingSide
+                                                ) {
+                                                    if (state.showDamagePreview && targetUnit != null && (move.power ?: 0) > 0) {
+                                                        BattleEngine.previewDamage(
+                                                            attacker = selectingUnit,
+                                                            defender = targetUnit,
+                                                            move = move,
+                                                            field = state.field,
+                                                            defenderSide = targetSide,
+                                                            terastallizeNow = wantTera,
+                                                            isDoubles = isDoubles && move.isSpreadMove,
+                                                            attackerSide = selectingSide
+                                                        )
+                                                    } else null
+                                                }
 
                                                 Surface(
                                                     shape = RoundedCornerShape(6.dp),

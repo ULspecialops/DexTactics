@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class SessionWalletStore(context: Context) {
 
+    private val lock = Any()
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(readSnapshot())
     val state: StateFlow<SessionWalletSnapshot> = _state.asStateFlow()
@@ -25,54 +26,69 @@ class SessionWalletStore(context: Context) {
             rawBag.split(';').forEach { pair ->
                 val idx = pair.indexOf('=')
                 if (idx > 0) {
-                    val k = pair.substring(0, idx)
+                    val k = SessionWalletSnapshot.itemKey(pair.substring(0, idx))
                     val v = pair.substring(idx + 1).toIntOrNull() ?: 0
-                    if (v > 0) bag[k] = v.coerceAtMost(SessionWalletSnapshot.MAX_ITEM_STACK)
+                    if (k.isNotEmpty() && v > 0) bag[k] = v.coerceAtMost(SessionWalletSnapshot.MAX_ITEM_STACK)
                 }
             }
         }
         val expanded = prefs.getBoolean(KEY_STRIP_EXPANDED, true)
+        val gmInfinite = prefs.getBoolean(KEY_GM_INFINITE_MONEY, false)
         return SessionWalletSnapshot(
             pokeDollars = dollars,
             bagCounts = bag,
-            sessionStripExpanded = expanded
+            sessionStripExpanded = expanded,
+            gmInfiniteMoney = gmInfinite
         )
     }
 
-    private fun persist(snapshot: SessionWalletSnapshot) {
+    private fun persistLocked(snapshot: SessionWalletSnapshot) {
         val serializedBag = snapshot.bagCounts.entries
             .filter { it.value > 0 }
-            .joinToString(";") { "${it.key}=${it.value}" }
+            .joinToString(";") { "${SessionWalletSnapshot.itemKey(it.key)}=${it.value}" }
         prefs.edit()
             .putInt(KEY_DOLLARS, snapshot.pokeDollars)
             .putString(KEY_BAG, serializedBag)
             .putBoolean(KEY_STRIP_EXPANDED, snapshot.sessionStripExpanded)
+            .putBoolean(KEY_GM_INFINITE_MONEY, snapshot.gmInfiniteMoney)
             .apply()
         _state.value = snapshot
     }
 
-    fun earnDollars(amount: Int): Int {
-        val next = SessionWalletSnapshot.earn(_state.value, amount)
-        val delta = next.pokeDollars - _state.value.pokeDollars
-        if (delta > 0) persist(next)
-        return delta
+    fun earnDollars(amount: Int): Int = synchronized(lock) {
+        val cur = _state.value
+        val next = SessionWalletSnapshot.earn(cur, amount)
+        val delta = next.pokeDollars - cur.pokeDollars
+        if (delta > 0) persistLocked(next)
+        delta
     }
 
-    fun purchaseItem(itemName: String, price: Int): Boolean {
-        val next = SessionWalletSnapshot.spendAndAddItem(_state.value, itemName, price) ?: return false
-        persist(next)
-        return true
+    fun setDollars(amount: Int): Int = synchronized(lock) {
+        val next = SessionWalletSnapshot.setDollars(_state.value, amount)
+        persistLocked(next)
+        next.pokeDollars
     }
 
-    fun consumeItem(itemName: String): Boolean {
-        val next = SessionWalletSnapshot.consumeItem(_state.value, itemName) ?: return false
-        persist(next)
-        return true
+    fun setGmInfiniteMoney(enabled: Boolean) = synchronized(lock) {
+        val next = SessionWalletSnapshot.setGmInfiniteMoney(_state.value, enabled)
+        persistLocked(next)
     }
 
-    fun setStripExpanded(expanded: Boolean) {
+    fun purchaseItem(itemName: String, price: Int): Boolean = synchronized(lock) {
+        val next = SessionWalletSnapshot.spendAndAddItem(_state.value, itemName, price) ?: return@synchronized false
+        persistLocked(next)
+        true
+    }
+
+    fun consumeItem(itemName: String): Boolean = synchronized(lock) {
+        val next = SessionWalletSnapshot.consumeItem(_state.value, itemName) ?: return@synchronized false
+        persistLocked(next)
+        true
+    }
+
+    fun setStripExpanded(expanded: Boolean) = synchronized(lock) {
         val next = _state.value.copy(sessionStripExpanded = expanded)
-        persist(next)
+        persistLocked(next)
     }
 
     companion object {
@@ -80,5 +96,6 @@ class SessionWalletStore(context: Context) {
         private const val KEY_DOLLARS = "poke_dollars"
         private const val KEY_BAG = "bag_items"
         private const val KEY_STRIP_EXPANDED = "session_strip_expanded"
+        private const val KEY_GM_INFINITE_MONEY = "gm_infinite_money"
     }
 }

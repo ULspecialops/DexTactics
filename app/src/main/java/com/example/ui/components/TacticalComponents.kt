@@ -228,10 +228,19 @@ fun TypeBadge(
             fontWeight = FontWeight.Bold,
             fontSize = if (compact) 9.5.sp else 10.5.sp,
             letterSpacing = 0.5.sp,
-            color = Color.White,
+            color = accessibleBadgeInk(type.color),
             maxLines = 1
         )
     }
+}
+
+private fun accessibleBadgeInk(bg: Color): Color {
+    // WCAG relative luminance threshold where dark charcoal beats white
+    val r = if (bg.red <= 0.03928f) bg.red / 12.92f else Math.pow(((bg.red + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    val g = if (bg.green <= 0.03928f) bg.green / 12.92f else Math.pow(((bg.green + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    val b = if (bg.blue <= 0.03928f) bg.blue / 12.92f else Math.pow(((bg.blue + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+    return if (lum > 0.179f) Color(0xFF1A1815) else Color.White
 }
 
 @Composable
@@ -263,7 +272,7 @@ fun SelectableTypeChip(
             fontWeight = FontWeight.Bold,
             fontSize = 10.5.sp,
             letterSpacing = 0.4.sp,
-            color = if (selected) Color.White else type.color,
+            color = if (selected) accessibleBadgeInk(type.color) else type.color,
             maxLines = 1
         )
     }
@@ -296,8 +305,8 @@ fun StatusBadge(
             text = status.code,
             fontFamily = IbmPlexSansFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 9.5.sp,
-            color = Color.White
+            fontSize = 10.sp,
+            color = accessibleBadgeInk(bg)
         )
     }
 }
@@ -454,14 +463,14 @@ fun TacticalHpBar(
 ) {
     val safeMax = maxHp.coerceAtLeast(1)
     val frac = (currentHp.toFloat() / safeMax).coerceIn(0f, 1f)
-    val animatedFrac by animateFloatAsState(
+    val animatedFracState = animateFloatAsState(
         targetValue = frac,
         animationSpec = tween(durationMillis = 180),
         label = "hp_bar"
     )
-    val trailFrac by animateFloatAsState(
+    val trailFracState = animateFloatAsState(
         targetValue = frac,
-        animationSpec = if (frac < animatedFrac) tween(durationMillis = 480, delayMillis = 140) else tween(durationMillis = 120),
+        animationSpec = if (frac < animatedFracState.value) tween(durationMillis = 480, delayMillis = 140) else tween(durationMillis = 120),
         label = "hp_trail"
     )
     val barColor = when {
@@ -469,6 +478,9 @@ fun TacticalHpBar(
         frac > 0.22f -> TacticalAmber
         else -> SensorCrimson
     }
+    val crimsonColor = SensorCrimson.copy(alpha = 0.55f)
+    val amberColor = TacticalAmber
+    val amberPreviewColor = TacticalAmber.copy(alpha = 0.65f)
     val ghostHighFrac = previewMaxHp?.let { (it.toFloat() / safeMax).coerceIn(0f, frac) }
     val ghostLowFrac = previewMinHp?.let { (it.toFloat() / safeMax).coerceIn(0f, frac) }
     val frameColor = LocalDexColors.current.inkPrimary.copy(alpha = 0.72f)
@@ -480,50 +492,31 @@ fun TacticalHpBar(
             .background(TacticalPanelHigh)
             .border(1.5.dp, frameColor)
             .padding(1.dp)
-    ) {
-        if (ghostHighFrac != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(animatedFrac)
-                    .background(SensorCrimson.copy(alpha = 0.55f))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(ghostHighFrac)
-                    .background(TacticalAmber.copy(alpha = 0.65f))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(ghostLowFrac ?: 0f)
-                    .background(barColor)
-            )
-        } else {
-            if (trailFrac > animatedFrac + 0.005f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(trailFrac)
-                        .background(TacticalAmber)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(animatedFrac)
-                    .background(barColor)
-                    .drawBehind {
+            .drawBehind {
+                val curAnim = animatedFracState.value
+                val curTrail = trailFracState.value
+                val w = size.width
+                val h = size.height
+                if (ghostHighFrac != null) {
+                    drawRect(color = crimsonColor, size = Size(w * curAnim, h))
+                    drawRect(color = amberPreviewColor, size = Size(w * ghostHighFrac, h))
+                    drawRect(color = barColor, size = Size(w * (ghostLowFrac ?: 0f), h))
+                } else {
+                    if (curTrail > curAnim + 0.005f) {
+                        drawRect(color = amberColor, size = Size(w * curTrail, h))
+                    }
+                    val fillW = w * curAnim
+                    if (fillW > 0f) {
+                        drawRect(color = barColor, size = Size(fillW, h))
                         drawRect(
                             color = Color.White.copy(alpha = 0.28f),
                             topLeft = Offset.Zero,
-                            size = Size(size.width, (size.height * 0.34f).coerceAtLeast(1f))
+                            size = Size(fillW, (h * 0.34f).coerceAtLeast(1f))
                         )
                     }
-            )
-        }
-    }
+                }
+            }
+    ) {}
 }
 
 @Composable

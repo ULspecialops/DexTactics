@@ -34,7 +34,11 @@ object ReplayCodec {
 
     fun importReplay(json: String): Result<BattleReplayModel> = runCatching {
         val obj = JSONObject(json)
-        val arr = obj.optJSONArray("events") ?: JSONArray()
+        val schema = obj.optString("schema", "")
+        if (schema.isNotEmpty() && schema != "dextactics-replay-v1") {
+            throw IllegalArgumentException("Unsupported replay schema: $schema")
+        }
+        val arr = obj.getJSONArray("events")
         val events = buildList {
             for (i in 0 until arr.length()) {
                 val e = arr.getJSONObject(i)

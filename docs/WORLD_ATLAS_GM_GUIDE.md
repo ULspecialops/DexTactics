@@ -24,17 +24,25 @@ DexTactics ships a procedural planetary atlas built for tabletop RPG campaigns a
 - Challenging a `GYM` or `LEAGUE` pin launches the Battle Arena with that leader's signature roster and regional weather.
 - Winning the match for the first time automatically unlocks the corresponding entry in the **Badge Case** and increments your Trainer Card W/L and KO totals.
 
-## `dextactics-atlas-v1` JSON Schema Summary
+## `dextactics-atlas-v2` / `v1` JSON Schema Summary
 
-Worlds can be exported and imported from the Atlas menu using the `dextactics-atlas-v1` JSON envelope:
+Worlds are exported by default using the compressed `dextactics-atlas-v2` envelope (`DEFLATE` + `Base64`), while imports remain backward-compatible with uncompressed `dextactics-atlas-v1` JSON:
 
-| Field | Type | Notes |
+| Field (`v2` envelope) | Type | Notes |
 | --- | --- | --- |
-| `format` | `String` | Must be `"dextactics-atlas-v1"` |
-| `world.id` / `name` / `seed` | `String` / `String` / `Long` | World identity and deterministic seed |
-| `world.continentCount` / `roughness` | `Int` / `Float` | Planetary generation parameters |
-| `regions[]` | `Array` | Playable regions with `id`, `name`, `minLevel`, `maxLevel`, `namingCulture`, `routeLabels`, `fogBitsetBlob` |
-| `pins[]` | `Array` | Settlements, Gyms, League, Dungeons, Shrines with `tileX`, `tileY`, `category`, `discovered`, `dossierJson` |
-| `clock` / `season` | `Object` / `String` | Campaign day/hour and active world season |
+| `format` | `String` | `"dextactics-atlas-v2"` |
+| `encoding` | `String` | `"deflate-b64"` |
+| `rawBytes` | `Int` | Uncompressed UTF-8 JSON byte count |
+| `data` | `String` | Base64-encoded DEFLATE payload (decompression capped at 16 MB) |
+
+Inside the uncompressed `dextactics-atlas-v1` payload (flat top-level structure):
+
+| Field (`v1` payload) | Type | Notes |
+| --- | --- | --- |
+| `id` / `name` / `seed` | `String` / `String` / `Long` | World identity and deterministic seed |
+| `sizePreset` / `allowedGenerations` / `gmNotes` | `String` / `Array<Int>` / `String` | World configuration and GM notes |
+| `regions[]` | `Array` | Playable regions with `id`, `name`, `width`, `height`, `minLevel`, `maxLevel`, `namingCulture`, `routeLabels`, `fogOfWar`, encoded terrain grids |
+| `links[]` | `Array` | Sea lanes & connections (`fromRegionId`, `toRegionId`, `linkType`) |
+| `pins[]` | `Array` | Settlements, Gyms, League, Dungeons, Shrines with `tileX`, `tileY`, `category`, `discovered`, and optional nested `dossier` object |
 
 > Keep `format` unchanged when sharing campaign JSON files so imports validate cleanly across devices.

@@ -245,13 +245,17 @@ fun DungeonExplorerDialog(
                                     val ty = ((tap.y - offsetY) / cell).toInt()
                                     if (!floor.inBounds(tx, ty)) return@detectTapGestures
                                     val tile = floor.tileAt(tx, ty)
-                                    if (!tile.walkable) return@detectTapGestures
+                                    val doorKey = "${floorIdx}_${tx}_${ty}"
+                                    val isLockedDoor = tile == DungeonTile.LOCKED_DOOR && unlockedDoors[doorKey] != true
+                                    if (!tile.walkable && !isLockedDoor) return@detectTapGestures
 
-                                    playerX = tx
-                                    playerY = ty
-                                    val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, tx, ty, radius = 4)
-                                    fogByFloor[floorIdx] = nextFog
-                                    fogRevision++
+                                    if (!isLockedDoor) {
+                                        playerX = tx
+                                        playerY = ty
+                                        val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, tx, ty, radius = 4)
+                                        fogByFloor[floorIdx] = nextFog
+                                        fogRevision++
+                                    }
 
                                     when (tile) {
                                         DungeonTile.CHEST -> {

@@ -47,21 +47,20 @@ HSPLcom/example/ui/components/SpriteRequestFactory;->**(**)**
 
 # Primary screens & Compose rendering entrypoints
 HSPLcom/example/ui/screens/PokedexScreenKt;->**(**)**
-HSPLcom/example/ui/screens/PokemonDossierScreenKt;->**(**)**
-HSPLcom/example/ui/screens/BattleScreenKt;->**(**)**
-HSPLcom/example/ui/screens/BattleSubViewsKt;->**(**)**
-HSPLcom/example/ui/screens/AtlasScreenKt;->**(**)**
-HSPLcom/example/ui/screens/AtlasLiveOverlayKt;->**(**)**
-HSPLcom/example/ui/screens/AtlasChronicleSheetKt;->**(**)**
-HSPLcom/example/ui/screens/AtlasMapPainterBarKt;->**(**)**
-HSPLcom/example/ui/screens/TownInteriorDialogKt;->**(**)**
-HSPLcom/example/ui/screens/DungeonExplorerDialogKt;->**(**)**
-HSPLcom/example/ui/screens/PlanetGlobeOverviewKt;->**(**)**
-HSPLcom/example/ui/screens/TrainerLivingDexSectionKt;->**(**)**
-HSPLcom/example/ui/screens/DexLocatorSheetKt;->**(**)**
-HSPLcom/example/ui/screens/CampaignHubSectionKt;->**(**)**
-HSPLcom/example/ui/components/BattleStagePixelFxKt;->**(**)**
-HSPLcom/example/ui/components/BattleSpritesKt;->**(**)**
+HPLcom/example/ui/screens/PokemonDossierScreenKt;->**(**)**
+HPLcom/example/ui/screens/BattleScreenKt;->**(**)**
+HPLcom/example/ui/screens/BattleSubViewsKt;->**(**)**
+HPLcom/example/ui/screens/AtlasScreenKt;->**(**)**
+HPLcom/example/ui/screens/AtlasLiveOverlayKt;->**(**)**
+HPLcom/example/ui/screens/AtlasChronicleSheetKt;->**(**)**
+HPLcom/example/ui/screens/AtlasMapPainterBarKt;->**(**)**
+HPLcom/example/ui/screens/TownInteriorDialogKt;->**(**)**
+HPLcom/example/ui/screens/DungeonExplorerDialogKt;->**(**)**
+HPLcom/example/ui/screens/PlanetGlobeOverviewKt;->**(**)**
+HPLcom/example/ui/screens/TrainerLivingDexSectionKt;->**(**)**
+HPLcom/example/ui/screens/DexLocatorSheetKt;->**(**)**
+HPLcom/example/ui/screens/CampaignHubSectionKt;->**(**)**
+HPLcom/example/ui/components/BattleStagePixelFxKt;->**(**)**
 
 # Jetpack Compose & AndroidX hot runtime paths
 HSPLandroidx/compose/runtime/ComposerImpl;->**(**)**

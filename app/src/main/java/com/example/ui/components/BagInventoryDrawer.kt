@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -111,6 +112,8 @@ fun BagInventoryDrawer(
     onUseMedicineInBattle: ((itemKey: String, rosterIndex: Int) -> String)? = null,
     onUseMedicineOnTeam: ((itemKey: String, teamId: Long, memberId: Long) -> String)? = null,
     onUseFieldItem: ((String) -> Unit)? = null,
+    onToggleGmInfiniteMoney: ((Boolean) -> Unit)? = null,
+    onGrantDollars: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val view = LocalView.current
@@ -150,7 +153,7 @@ fun BagInventoryDrawer(
                             color = IceWhite
                         )
                         Text(
-                            "$${wallet.pokeDollars} · ${wallet.totalBagItems} items stocked",
+                            "${if (wallet.gmInfiniteMoney) "GM ∞" else wallet.formattedBalance} · ${wallet.totalBagItems} items stocked",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = IbmPlexMonoFontFamily,
                             color = TacticalAmber
@@ -158,6 +161,62 @@ fun BagInventoryDrawer(
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.testTag("bag_close_btn")) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close bag", tint = IceWhite)
+                    }
+                }
+                if (onToggleGmInfiniteMoney != null || onGrantDollars != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(TacticalPanel)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onToggleGmInfiniteMoney != null) {
+                            Surface(
+                                shape = RoundedCornerShape(3.dp),
+                                color = if (wallet.gmInfiniteMoney) TacticalAmber else TacticalSurface,
+                                border = BorderStroke(1.dp, if (wallet.gmInfiniteMoney) TacticalAmber else TacticalBorder),
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .clickable { onToggleGmInfiniteMoney(!wallet.gmInfiniteMoney) }
+                                    .testTag("bag_gm_infinite_toggle")
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        if (wallet.gmInfiniteMoney) "GM ∞ ON" else "GM ∞",
+                                        fontFamily = IbmPlexMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (wallet.gmInfiniteMoney) DarkInk else TacticalAmber
+                                    )
+                                }
+                            }
+                        }
+                        if (onGrantDollars != null) {
+                            listOf(1000 to "+$1K", 10000 to "+$10K").forEach { (amt, lbl) ->
+                                Surface(
+                                    shape = RoundedCornerShape(3.dp),
+                                    color = TacticalSurface,
+                                    border = BorderStroke(1.dp, TacticalEmerald.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 36.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .clickable { onGrantDollars(amt) }
+                                ) {
+                                    Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            lbl,
+                                            fontFamily = IbmPlexMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TacticalEmerald
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

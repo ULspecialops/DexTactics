@@ -55,7 +55,7 @@ object DsChiptunePlayer {
                     track.write(pcm, 0, pcm.size)
                     track.play()
                     val waitMs = ((pcm.size * 1000L) / DsChiptuneWaveform.SAMPLE_RATE) + 25L
-                    Thread.sleep(waitMs.coerceIn(30L, 700L))
+                    kotlinx.coroutines.delay(waitMs.coerceIn(30L, 700L))
                 } finally {
                     runCatching { track.stop() }
                     runCatching { track.release() }

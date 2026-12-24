@@ -383,11 +383,16 @@ object MainlineMechanics {
             else -> 1.0
         }
 
+        val attackerEffTypes = if (attackerTeraType != null) listOf(attackerTeraType) else attackerTypes
+        val defenderEffTypes = if (defenderTeraType != null) listOf(defenderTeraType) else defenderTypes
+        val attackerGrounded = BattleEffectsRegistry.isGrounded(attackerEffTypes, attackerAbility)
+        val defenderGrounded = BattleEffectsRegistry.isGrounded(defenderEffTypes, defenderAbility)
+
         val terrainMult = when {
-            terrain == Terrain.ELECTRIC && moveType == PokeType.ELECTRIC -> 1.3
-            terrain == Terrain.GRASSY && moveType == PokeType.GRASS -> 1.3
-            terrain == Terrain.PSYCHIC && moveType == PokeType.PSYCHIC -> 1.3
-            terrain == Terrain.MISTY && moveType == PokeType.DRAGON -> 0.5
+            terrain == Terrain.ELECTRIC && moveType == PokeType.ELECTRIC && attackerGrounded -> 1.3
+            terrain == Terrain.GRASSY && moveType == PokeType.GRASS && attackerGrounded -> 1.3
+            terrain == Terrain.PSYCHIC && moveType == PokeType.PSYCHIC && attackerGrounded -> 1.3
+            terrain == Terrain.MISTY && moveType == PokeType.DRAGON && defenderGrounded -> 0.5
             else -> 1.0
         }
 
@@ -395,7 +400,8 @@ object MainlineMechanics {
         val isOrigStab = moveType in attackerTypes
         val stabMult = when {
             attackerTeraType != null && moveType == attackerTeraType && isOrigStab -> if (adapt) 2.25 else 2.0
-            attackerTeraType != null && moveType == attackerTeraType -> 1.5
+            attackerTeraType != null && moveType == attackerTeraType -> if (adapt) 2.0 else 1.5
+            attackerTeraType != null && isOrigStab -> 1.5 // Gen 9: Adaptability only boosts Tera STAB
             isOrigStab -> if (adapt) 2.0 else 1.5
             else -> 1.0
         }
@@ -433,7 +439,8 @@ object MainlineMechanics {
             defenderAtFullHp = defenderAtFullHp && priorResidualDamage == 0,
             moveType = moveType,
             typeEffectiveness = typeMult,
-            isCritical = isCritical
+            isCritical = isCritical,
+            moveCategory = moveCategory
         )
         val supremeMult = if (BattleEffectsRegistry.isSupremeOverlord(attackerAbility) && supremeOverlordFainted > 0) {
             1.0 + (supremeOverlordFainted.coerceAtMost(5) * 0.1)

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp tactical Poké-compass monochrome silhouette centered inside the 66dp safe zone -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,28A26,26 0,0 1,79.6 50.5L63.5,50.5A10,10 0,0 0,44.5 50.5L28.4,50.5A26,26 0,0 1,54 28Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M28.4,57.5L44.5,57.5A10,10 0,0 0,63.5 57.5L79.6,57.5A26,26 0,0 1,28.4 57.5Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,47.5A6.5,6.5 0,1 1,53.99 47.5Z" />
+</vector>

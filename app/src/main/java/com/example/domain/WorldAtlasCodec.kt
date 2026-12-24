@@ -16,16 +16,19 @@ object WorldAtlasCodec {
     private const val FORMAT_VERSION_V1 = "dextactics-atlas-v1"
     private const val FORMAT_VERSION_V2 = "dextactics-atlas-v2"
     private const val B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    private const val MAX_INFLATED_BYTES = 16 * 1024 * 1024 // 16 MB zip-bomb safety cap
+    private const val MAX_REGION_DIM = 512
 
     /** Exports world in compact DEFLATE-compressed `dextactics-atlas-v2` envelope by default. */
     fun exportWorld(world: TtrpgWorld, compressed: Boolean = true): String {
         val rawJson = buildWorldJson(world, compact = compressed)
         if (!compressed) return rawJson
-        val deflated = deflate(rawJson.toByteArray(Charsets.UTF_8))
+        val rawBytes = rawJson.toByteArray(Charsets.UTF_8)
+        val deflated = deflate(rawBytes)
         val envelope = JSONObject()
         envelope.put("format", FORMAT_VERSION_V2)
         envelope.put("encoding", "deflate-b64")
-        envelope.put("rawBytes", rawJson.length)
+        envelope.put("rawBytes", rawBytes.size)
         envelope.put("data", base64Encode(deflated))
         return envelope.toString()
     }
@@ -207,7 +210,10 @@ object WorldAtlasCodec {
             val o = regionsArr.getJSONObject(i)
             val w = o.getInt("width")
             val h = o.getInt("height")
-            val size = w * h
+            require(w in 1..MAX_REGION_DIM && h in 1..MAX_REGION_DIM) {
+                "Invalid region dimensions: ${w}x${h}"
+            }
+            val size = Math.multiplyExact(w, h)
             val routeLabels = buildList {
                 val rlArr = o.optJSONArray("routeLabels")
                 if (rlArr != null) {
@@ -339,11 +345,21 @@ object WorldAtlasCodec {
         val inflater = Inflater()
         return try {
             inflater.setInput(input)
-            val out = ByteArrayOutputStream(input.size * 3 + 64)
+            val out = ByteArrayOutputStream((input.size * 3 + 64).coerceAtMost(MAX_INFLATED_BYTES))
             val buf = ByteArray(4096)
+            var total = 0
             while (!inflater.finished()) {
                 val count = inflater.inflate(buf)
-                if (count <= 0) break
+                if (count == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) {
+                        throw IllegalArgumentException("Corrupted or truncated compressed atlas payload")
+                    }
+                    continue
+                }
+                total += count
+                if (total > MAX_INFLATED_BYTES) {
+                    throw IllegalArgumentException("Compressed atlas exceeds $MAX_INFLATED_BYTES byte limit")
+                }
                 out.write(buf, 0, count)
             }
             out.toByteArray()
@@ -371,17 +387,21 @@ object WorldAtlasCodec {
     private fun base64Decode(str: String): ByteArray {
         if (str.isEmpty()) return ByteArray(0)
         val clean = str.filter { it != '\n' && it != '\r' && it != ' ' }
+        require(clean.length % 4 == 0) { "Invalid Base64 length" }
         val table = IntArray(128) { -1 }
         B64.forEachIndexed { idx, ch -> table[ch.code] = idx }
         val out = ByteArrayOutputStream((clean.length * 3) / 4)
         var i = 0
-        while (i + 3 < clean.length) {
-            val c0 = table.getOrElse(clean[i].code) { 0 }.coerceAtLeast(0)
-            val c1 = table.getOrElse(clean[i + 1].code) { 0 }.coerceAtLeast(0)
-            val p2 = clean[i + 2] == '='
-            val p3 = clean[i + 3] == '='
-            val c2 = if (p2) 0 else table.getOrElse(clean[i + 2].code) { 0 }.coerceAtLeast(0)
-            val c3 = if (p3) 0 else table.getOrElse(clean[i + 3].code) { 0 }.coerceAtLeast(0)
+        while (i < clean.length) {
+            val ch0 = clean[i]; val ch1 = clean[i + 1]
+            val ch2 = clean[i + 2]; val ch3 = clean[i + 3]
+            val c0 = if (ch0.code < 128) table[ch0.code] else -1
+            val c1 = if (ch1.code < 128) table[ch1.code] else -1
+            val p2 = ch2 == '='
+            val p3 = ch3 == '='
+            val c2 = if (p2) 0 else if (ch2.code < 128) table[ch2.code] else -1
+            val c3 = if (p3) 0 else if (ch3.code < 128) table[ch3.code] else -1
+            require(c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) { "Invalid Base64 character" }
             out.write((c0 shl 2) or (c1 ushr 4))
             if (!p2) out.write(((c1 and 0x0F) shl 4) or (c2 ushr 2))
             if (!p3) out.write(((c2 and 0x03) shl 6) or c3)

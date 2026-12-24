@@ -61,6 +61,9 @@ interface DexDao {
     @Query("SELECT * FROM pokemon_user_meta WHERE pokemonId = :pokemonId LIMIT 1")
     suspend fun getUserMeta(pokemonId: Int): PokemonUserMetaEntity?
 
+    @Query("SELECT * FROM pokemon_user_meta WHERE pokemonId IN (:ids)")
+    suspend fun getUserMetaBatch(ids: List<Int>): List<PokemonUserMetaEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertUserMeta(meta: PokemonUserMetaEntity)
 
@@ -286,11 +289,20 @@ interface DexDao {
     @Query("SELECT * FROM trainer_profile WHERE id = 1 LIMIT 1")
     fun observeTrainerProfile(): Flow<TrainerProfileEntity?>
 
+    @Query("SELECT * FROM trainer_profile WHERE id = 1 LIMIT 1")
+    suspend fun getTrainerProfileSnapshot(): TrainerProfileEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTrainerProfile(profile: TrainerProfileEntity)
 
     @Query("SELECT * FROM badge_case_entries ORDER BY badgeId ASC")
     fun observeBadgeCase(): Flow<List<BadgeCaseEntity>>
+
+    @Query("SELECT * FROM badge_case_entries ORDER BY badgeId ASC")
+    suspend fun getBadgeCaseSnapshot(): List<BadgeCaseEntity>
+
+    @Query("SELECT * FROM badge_case_entries WHERE badgeId = :badgeId LIMIT 1")
+    suspend fun getBadgeByIdSnapshot(badgeId: String): BadgeCaseEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBadgeEntry(entry: BadgeCaseEntity)
@@ -314,12 +326,23 @@ interface DexDao {
     @Query("DELETE FROM expedition_log WHERE id = :id")
     suspend fun deleteExpeditionLog(id: Long)
 
+    @Query("DELETE FROM expedition_log WHERE worldId = :worldId")
+    suspend fun deleteExpeditionLogsForWorld(worldId: String)
+
     // FTS4 unified offline prefix search (Pokémon, moves, abilities, towns, notes)
     @Insert
     suspend fun insertFtsBatch(entries: List<SearchIndexFtsEntity>)
 
     @Query("DELETE FROM dex_search_fts")
     suspend fun clearFts()
+
+    @Transaction
+    suspend fun replaceFtsEntries(entries: List<SearchIndexFtsEntity>) {
+        clearFts()
+        if (entries.isNotEmpty()) {
+            entries.chunked(400).forEach { batch -> insertFtsBatch(batch) }
+        }
+    }
 
     @Query("SELECT docKey, category, title, subtitle FROM dex_search_fts WHERE dex_search_fts MATCH :ftsQuery LIMIT :limit")
     suspend fun searchFts(ftsQuery: String, limit: Int = 40): List<SearchIndexFtsEntity>
@@ -399,6 +422,12 @@ interface DexDao {
 
     @Query("DELETE FROM nuzlocke_runs WHERE id = :runId")
     suspend fun deleteNuzlockeRun(runId: String)
+
+    @Query("SELECT * FROM nuzlocke_runs WHERE status = 'ACTIVE' ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getActiveNuzlockeRunSnapshot(): NuzlockeRunEntity?
+
+    @Query("SELECT id FROM ttrpg_regions WHERE worldId = :worldId")
+    suspend fun getRegionIdsForWorld(worldId: String): List<String>
 
     @Query("SELECT * FROM nuzlocke_encounters ORDER BY updatedAt DESC")
     fun observeAllNuzlockeEncounters(): Flow<List<NuzlockeEncounterEntity>>
@@ -508,6 +537,9 @@ interface DexDao {
     @Query("DELETE FROM dungeon_progress WHERE id = :id")
     suspend fun deleteDungeonProgress(id: String)
 
+    @Query("DELETE FROM dungeon_progress WHERE regionId IN (:regionIds)")
+    suspend fun deleteDungeonProgressForRegions(regionIds: List<String>)
+
     @Query("SELECT COUNT(*) FROM dungeon_progress")
     suspend fun countDungeonProgress(): Int
 
@@ -524,7 +556,77 @@ interface DexDao {
     @Query("DELETE FROM region_painter_overrides WHERE regionId = :regionId")
     suspend fun deleteRegionPainterOverride(regionId: String)
 
+    @Query("DELETE FROM region_painter_overrides WHERE regionId IN (:regionIds)")
+    suspend fun deletePainterOverridesForRegions(regionIds: List<String>)
+
     @Query("SELECT COUNT(*) FROM region_painter_overrides")
     suspend fun countRegionPainterOverrides(): Int
+
+    @Transaction
+    suspend fun deleteWorldCascade(worldId: String) {
+        val regionIds = getRegionIdsForWorld(worldId)
+        if (regionIds.isNotEmpty()) {
+            deleteDungeonProgressForRegions(regionIds)
+            deletePainterOverridesForRegions(regionIds)
+        }
+        deleteChronicleForWorld(worldId)
+        deleteFactionsForWorld(worldId)
+        deleteExpeditionLogsForWorld(worldId)
+        deleteTtrpgWorld(worldId)
+    }
+
+    @Transaction
+    suspend fun healMembersAndTouch(teamId: Long, hpUpdates: List<Pair<Long, Int>>) {
+        hpUpdates.forEach { (memberId, hp) -> updateMemberHp(memberId, hp) }
+        touchTeam(teamId)
+    }
+
+    @Transaction
+    suspend fun upsertPinAndTouch(worldId: String, pin: TtrpgPinEntity) {
+        upsertTtrpgPin(pin)
+        touchTtrpgWorld(worldId)
+    }
+
+    @Transaction
+    suspend fun deletePinAndTouch(worldId: String, pinId: String) {
+        deleteTtrpgPin(pinId)
+        touchTtrpgWorld(worldId)
+    }
+
+    @Transaction
+    suspend fun updateTeamMemberAndTouch(member: TeamMemberEntity) {
+        updateTeamMember(member)
+        touchTeam(member.teamId)
+    }
+
+    @Transaction
+    suspend fun removeTeamMemberAndTouch(teamId: Long, memberId: Long) {
+        deleteTeamMember(memberId)
+        touchTeam(teamId)
+    }
+
+    @Transaction
+    suspend fun reorderTeamMembersAndTouch(teamId: Long, members: List<TeamMemberEntity>) {
+        members.forEach { updateTeamMember(it) }
+        touchTeam(teamId)
+    }
+
+    @Transaction
+    suspend fun duplicateTeamAtomic(newTeam: TeamEntity, members: List<TeamMemberEntity>): Long {
+        val newTeamId = insertTeam(newTeam)
+        members.forEachIndexed { idx, m ->
+            insertTeamMember(m.copy(id = 0L, teamId = newTeamId, slotOrder = idx))
+        }
+        return newTeamId
+    }
+
+    @Transaction
+    suspend fun insertTeamMemberIfRoom(teamId: Long, member: TeamMemberEntity): Long {
+        val count = getMemberCount(teamId)
+        if (count >= 6) return -1L
+        val id = insertTeamMember(member.copy(slotOrder = count))
+        touchTeam(teamId)
+        return id
+    }
 }
 

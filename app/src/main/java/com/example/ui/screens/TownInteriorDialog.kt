@@ -31,6 +31,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -96,6 +97,8 @@ fun TownInteriorDialog(
     onChallengeGym: (TownGymBlueprint) -> Unit,
     onSailToRegion: (String) -> Unit,
     onShowMessage: (String) -> Unit,
+    onToggleGmInfiniteMoney: ((Boolean) -> Unit)? = null,
+    onGrantDollars: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val view = LocalView.current
@@ -141,7 +144,7 @@ fun TownInteriorDialog(
                             color = IceWhite
                         )
                         Text(
-                            "$regionName · Town District · $${wallet.pokeDollars} · BAG ${wallet.totalBagItems}",
+                            "$regionName · Town District · ${if (wallet.gmInfiniteMoney) "GM ∞" else wallet.formattedBalance} · BAG ${wallet.totalBagItems}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TacticalAmber,
                             fontFamily = FontFamily.Monospace
@@ -366,6 +369,41 @@ fun TownInteriorDialog(
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
+                        if (onToggleGmInfiniteMoney != null || onGrantDollars != null) {
+                            item(key = "gm_mart_controls") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (onToggleGmInfiniteMoney != null) {
+                                        OutlinedButton(
+                                            onClick = { onToggleGmInfiniteMoney(!wallet.gmInfiniteMoney) },
+                                            shape = RoundedCornerShape(3.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text(
+                                                if (wallet.gmInfiniteMoney) "GM ∞ ON" else "GM ∞",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TacticalAmber
+                                            )
+                                        }
+                                    }
+                                    if (onGrantDollars != null) {
+                                        listOf(1000 to "+$1K", 10000 to "+$10K").forEach { (amt, lbl) ->
+                                            OutlinedButton(
+                                                onClick = { onGrantDollars(amt) },
+                                                shape = RoundedCornerShape(3.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text(lbl, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = TacticalEmerald)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         MART_ITEMS.forEach { item ->
                             item(key = item.name) {
                                 val ownedQty = wallet.countOf(SessionWalletSnapshot.itemKey(item.name))
@@ -397,11 +435,15 @@ fun TownInteriorDialog(
                                             containerColor = TacticalAmber,
                                             contentColor = DarkInk
                                         ),
-                                        enabled = wallet.pokeDollars >= item.price,
+                                        enabled = wallet.canAfford(item.price),
                                         shape = RoundedCornerShape(3.dp),
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("mart_buy_${item.name.lowercase().replace(" ", "_")}")
                                     ) {
-                                        Text("$${item.price}", fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                        Text(
+                                            if (wallet.gmInfiniteMoney) "FREE (∞)" else "$${item.price}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace
+                                        )
                                     }
                                 }
                             }

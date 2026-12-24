@@ -37,7 +37,7 @@ enum class DungeonTile(val label: String, val walkable: Boolean) {
     SPRING("Rest Spring", true),
     SHRINE("Stone Altar", true),
     BOSS("Boss Room", true),
-    LOCKED_DOOR("Locked Door", true),
+    LOCKED_DOOR("Locked Door", false),
     KEY_PEDESTAL("Floor Key", true),
     BOULDER("Boulder", false),
     SWITCH("Switch", true),
@@ -350,7 +350,8 @@ object DungeonGenerator {
                 val ny = y + dy
                 if (!floor.inBounds(nx, ny)) continue
                 val idx = floor.index(nx, ny)
-                if (!visited[idx] && floor.tileAt(nx, ny).walkable) {
+                val nextTile = floor.tileAt(nx, ny)
+                if (!visited[idx] && (nextTile.walkable || nextTile == DungeonTile.LOCKED_DOOR)) {
                     visited[idx] = true
                     queue.add(nx to ny)
                 }

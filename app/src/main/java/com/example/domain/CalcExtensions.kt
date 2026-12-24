@@ -127,9 +127,9 @@ object CalcExtensions {
         var s = rawSpeed.coerceAtLeast(1)
         val stageMult = MainlineMechanics.stageMultiplier(stage.coerceIn(-6, 6))
         s = floor(s * stageMult).toInt().coerceAtLeast(1)
-        if (hasChoiceScarf) s = floor(s * 1.5).toInt()
-        if (hasTailwind) s *= 2
+        if (hasChoiceScarf) s = floor(s * 1.5).toInt().coerceAtLeast(1)
         if (isParalyzed) s = (s / 2).coerceAtLeast(1)
+        if (hasTailwind) s *= 2
         return s.coerceAtLeast(1)
     }
 
@@ -209,15 +209,28 @@ object CalcExtensions {
         return (maxHp / 16).coerceAtLeast(1)
     }
 
-    fun leftoversRecovery(maxHp: Int, heldItem: HeldItem): Int {
+    fun leftoversRecovery(
+        maxHp: Int,
+        heldItem: HeldItem,
+        types: List<PokeType> = emptyList()
+    ): Int {
         return when (heldItem) {
-            HeldItem.LEFTOVERS, HeldItem.BLACK_SLUDGE -> (maxHp / 16).coerceAtLeast(1)
+            HeldItem.LEFTOVERS -> (maxHp / 16).coerceAtLeast(1)
+            HeldItem.BLACK_SLUDGE -> {
+                if (types.isEmpty() || PokeType.POISON in types) (maxHp / 16).coerceAtLeast(1)
+                else -(maxHp / 8).coerceAtLeast(1)
+            }
             else -> 0
         }
     }
 
-    fun grassyTerrainRecovery(maxHp: Int, terrain: Terrain, types: List<PokeType>): Int {
-        if (terrain != Terrain.GRASSY || types.contains(PokeType.FLYING)) return 0
+    fun grassyTerrainRecovery(
+        maxHp: Int,
+        terrain: Terrain,
+        types: List<PokeType>,
+        ability: String = ""
+    ): Int {
+        if (terrain != Terrain.GRASSY || !BattleEffectsRegistry.isGrounded(types, ability)) return 0
         return (maxHp / 16).coerceAtLeast(1)
     }
 }

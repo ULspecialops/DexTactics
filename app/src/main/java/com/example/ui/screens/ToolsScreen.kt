@@ -168,6 +168,10 @@ fun ToolsScreen(
     initiativeUnits: List<com.example.domain.InitiativeUnit> = emptyList(),
     initiativeTrickRoom: Boolean = false,
     initiativeRound: Int = 1,
+    sessionWallet: com.example.domain.SessionWalletSnapshot = com.example.domain.SessionWalletSnapshot(),
+    onToggleGmInfiniteMoney: (Boolean) -> Unit = {},
+    onGrantDollars: (Int, String) -> Unit = { _, _ -> },
+    onSetDollars: (Int) -> Unit = {},
     onAddInitiativeByDex: (Int) -> Unit = {},
     onLoadTeamToInitiative: (TeamWithMembers) -> Unit = {},
     onUpdateInitiativeUnit: (com.example.domain.InitiativeUnit) -> Unit = {},
@@ -350,7 +354,11 @@ fun ToolsScreen(
                 gmCards = gmCards,
                 onSaveGmCard = onSaveGmCard,
                 onDeleteGmCard = onDeleteGmCard,
-                onLaunchGmCard = onLaunchGmCard
+                onLaunchGmCard = onLaunchGmCard,
+                wallet = sessionWallet,
+                onToggleGmInfiniteMoney = onToggleGmInfiniteMoney,
+                onGrantDollars = onGrantDollars,
+                onSetDollars = onSetDollars
             )
             ToolsTab.REPLAYS -> ReplayLibrarySection(
                 replays = replays,

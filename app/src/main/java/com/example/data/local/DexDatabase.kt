@@ -41,7 +41,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RegionPainterOverrideEntity::class
     ],
     version = 14,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class DexDatabase : RoomDatabase() {
     abstract fun dexDao(): DexDao

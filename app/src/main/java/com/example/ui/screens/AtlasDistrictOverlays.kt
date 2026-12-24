@@ -56,7 +56,9 @@ fun AtlasDistrictOverlays(
     onShowMessage: (String) -> Unit,
     onUseBagMedicineOnTeam: (itemKey: String, teamId: Long, memberId: Long) -> String = { _, _, _ -> "Bag unavailable." },
     onConsumeFieldItem: (String) -> Boolean = { false },
-    onResetGroupNames: () -> Unit = {}
+    onResetGroupNames: () -> Unit = {},
+    onToggleGmInfiniteMoney: ((Boolean) -> Unit)? = null,
+    onGrantDollars: ((Int) -> Unit)? = null
 ) {
     activeDungeon?.let { dungeon ->
         val progKey = "${region.id}:${dungeon.pinId}"
@@ -120,6 +122,8 @@ fun AtlasDistrictOverlays(
             },
             onSailToRegion = onSailToRegion,
             onShowMessage = onShowMessage,
+            onToggleGmInfiniteMoney = onToggleGmInfiniteMoney,
+            onGrantDollars = onGrantDollars,
             onDismiss = onDismissTown
         )
     }

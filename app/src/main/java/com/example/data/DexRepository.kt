@@ -271,6 +271,8 @@ class DexRepository(
                 }
                 dao.insertIndexBatch(entities)
                 Result.success(entities.size)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -286,6 +288,8 @@ class DexRepository(
             }
             dao.insertMoveIndexBatch(entities)
             Result.success(entities.size)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -301,6 +305,8 @@ class DexRepository(
             }
             dao.insertAbilityIndexBatch(entities)
             Result.success(entities.size)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -432,6 +438,8 @@ class DexRepository(
                 val entity = fetchPokemonDetailEntity(id)
                 dao.saveCachedPokemon(entity)
                 Result.success(entity.toDomain())
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 dao.getCachedDetail(id)?.let { return@withContext Result.success(it.toDomain()) }
                 Result.failure(e)
@@ -572,6 +580,8 @@ class DexRepository(
                     )
                 )
                 Result.success(root)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -635,6 +645,8 @@ class DexRepository(
                 )
                 dao.upsertMove(entity)
                 Result.success(entity.toDomain())
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -677,6 +689,8 @@ class DexRepository(
                 )
                 dao.upsertAbility(entity)
                 Result.success(entity.toDomain())
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -768,10 +782,6 @@ class DexRepository(
         currentHpOverride: Int? = null,
         statPoints: StatsBlock = StatsBlock.ZERO_EVS
     ): Result<Long> = withContext(Dispatchers.IO) {
-        val count = dao.getMemberCount(teamId)
-        if (count >= 6) {
-            return@withContext Result.failure(IllegalStateException("Squad already has 6 Pokémon."))
-        }
         val calcStats = MainlineMechanics.calculateStats(
             base = detail.baseStats,
             ivs = ivs,
@@ -801,20 +811,21 @@ class DexRepository(
             evsCsv = evs.toCsv(),
             movesCsv = defaultMoves.take(4).joinToString(","),
             currentHp = (currentHpOverride ?: calcStats.hp).coerceIn(0, calcStats.hp),
-            slotOrder = count,
+            slotOrder = 0,
             gender = gender.name,
             isShiny = isShiny,
             formId = formId,
             statPointsCsv = statPoints.toCsv()
         )
-        val memberId = dao.insertTeamMember(entity)
-        dao.touchTeam(teamId)
+        val memberId = dao.insertTeamMemberIfRoom(teamId, entity)
+        if (memberId < 0L) {
+            return@withContext Result.failure(IllegalStateException("Squad already has 6 Pokémon."))
+        }
         Result.success(memberId)
     }
 
     suspend fun updateTeamMember(member: TeamMemberModel) = withContext(Dispatchers.IO) {
-        dao.updateTeamMember(member.toEntity())
-        dao.touchTeam(member.teamId)
+        dao.updateTeamMemberAndTouch(member.toEntity())
     }
 
     suspend fun updateMemberHp(memberId: Long, newHp: Int) = withContext(Dispatchers.IO) {
@@ -822,20 +833,19 @@ class DexRepository(
     }
 
     suspend fun healEntireTeam(team: TeamWithMembers) = withContext(Dispatchers.IO) {
-        team.members.forEach { member ->
-            dao.updateMemberHp(member.id, member.calculatedStats.hp)
-        }
-        dao.touchTeam(team.id)
+        dao.healMembersAndTouch(
+            teamId = team.id,
+            hpUpdates = team.members.map { it.id to it.calculatedStats.hp }
+        )
     }
 
     suspend fun removeTeamMember(member: TeamMemberModel) = withContext(Dispatchers.IO) {
-        dao.deleteTeamMember(member.id)
-        dao.touchTeam(member.teamId)
+        dao.removeTeamMemberAndTouch(member.teamId, member.id)
     }
 
     suspend fun duplicateTeam(team: TeamWithMembers): Long = withContext(Dispatchers.IO) {
-        val newTeamId = dao.insertTeam(
-            TeamEntity(
+        dao.duplicateTeamAtomic(
+            newTeam = TeamEntity(
                 name = "${team.name} (Copy)",
                 notes = team.notes,
                 folder = team.folder,
@@ -843,32 +853,26 @@ class DexRepository(
                 isFavorite = team.isFavorite,
                 wins = 0,
                 losses = 0
-            )
+            ),
+            members = team.members.map { it.toEntity() }
         )
-        team.members.forEachIndexed { idx, m ->
-            dao.insertTeamMember(m.copy(id = 0L, teamId = newTeamId, slotOrder = idx).toEntity())
-        }
-        newTeamId
     }
 
     suspend fun duplicateMember(member: TeamMemberModel): Result<Long> = withContext(Dispatchers.IO) {
-        val count = dao.getMemberCount(member.teamId)
-        if (count >= 6) return@withContext Result.failure(IllegalStateException("Squad already has 6 Pokémon."))
-        val newId = dao.insertTeamMember(member.copy(id = 0L, slotOrder = count).toEntity())
-        dao.touchTeam(member.teamId)
+        val newId = dao.insertTeamMemberIfRoom(member.teamId, member.copy(id = 0L).toEntity())
+        if (newId < 0L) return@withContext Result.failure(IllegalStateException("Squad already has 6 Pokémon."))
         Result.success(newId)
     }
 
     suspend fun reorderTeamMembers(teamId: Long, orderedMembers: List<TeamMemberModel>) = withContext(Dispatchers.IO) {
-        orderedMembers.forEachIndexed { idx, m ->
-            dao.updateTeamMember(m.copy(slotOrder = idx).toEntity())
-        }
-        dao.touchTeam(teamId)
+        dao.reorderTeamMembersAndTouch(
+            teamId = teamId,
+            members = orderedMembers.mapIndexed { idx, m -> m.copy(slotOrder = idx).toEntity() }
+        )
     }
 
     suspend fun insertRawMember(member: TeamMemberModel): Long = withContext(Dispatchers.IO) {
-        val id = dao.insertTeamMember(member.toEntity())
-        dao.touchTeam(member.teamId)
+        val id = dao.insertTeamMemberIfRoom(member.teamId, member.copy(id = 0L).toEntity())
         id
     }
 
@@ -1236,7 +1240,7 @@ class DexRepository(
     }
 
     suspend fun deleteTtrpgWorld(worldId: String) = withContext(Dispatchers.IO) {
-        dao.deleteTtrpgWorld(worldId)
+        dao.deleteWorldCascade(worldId)
     }
 
     suspend fun updateTtrpgWorldNotes(worldId: String, notes: String) = withContext(Dispatchers.IO) {
@@ -1244,13 +1248,11 @@ class DexRepository(
     }
 
     suspend fun upsertTtrpgPin(worldId: String, pin: TtrpgPin) = withContext(Dispatchers.IO) {
-        dao.upsertTtrpgPin(pin.toEntity())
-        dao.touchTtrpgWorld(worldId)
+        dao.upsertPinAndTouch(worldId, pin.toEntity())
     }
 
     suspend fun deleteTtrpgPin(worldId: String, pinId: String) = withContext(Dispatchers.IO) {
-        dao.deleteTtrpgPin(pinId)
-        dao.touchTtrpgWorld(worldId)
+        dao.deletePinAndTouch(worldId, pinId)
     }
 
     /** Rebuilds the Room v9 FTS4 index across Pokémon, Moves, Abilities, Regions, and Pins off the main thread. */
@@ -1339,29 +1341,32 @@ class DexRepository(
                 )
             )
         }
-        dao.clearFts()
-        if (entries.isNotEmpty()) {
-            entries.chunked(400).forEach { batch -> dao.insertFtsBatch(batch) }
-        }
+        dao.replaceFtsEntries(entries)
     }
 
     suspend fun ensureFtsIndexed() = withContext(Dispatchers.IO) {
         if (dao.countFtsRows() == 0) rebuildFtsIndex()
     }
 
-    /** Safe prefix FTS4 search with token sanitization so punctuation never throws SQLiteException. */
+    /** Safe prefix FTS4 search with Unicode-preserving token sanitization so punctuation never throws SQLiteException. */
     suspend fun searchGlobalFts(
         rawQuery: String,
         categoryFilter: String? = null,
         limit: Int = 50
     ): List<SearchIndexFtsEntity> = withContext(Dispatchers.IO) {
         val tokens = rawQuery.trim()
-            .replace(Regex("[^A-Za-z0-9 ]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
         if (tokens.isEmpty()) return@withContext emptyList()
         val matchExpr = tokens.joinToString(" ") { "$it*" }
-        val hits = runCatching { dao.searchFts(matchExpr, limit * 2) }.getOrDefault(emptyList())
+        val hits = try {
+            dao.searchFts(matchExpr, limit * 2)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
         val filtered = if (categoryFilter.isNullOrBlank() || categoryFilter == "ALL") hits
         else hits.filter { it.category.equals(categoryFilter, ignoreCase = true) }
         filtered.take(limit)
@@ -1530,8 +1535,10 @@ class DexRepository(
     suspend fun setDexStatusBatch(ids: Collection<Int>, status: LivingDexStatus) = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext
         val now = System.currentTimeMillis()
-        val updated = ids.distinct().map { id ->
-            val current = dao.getUserMeta(id) ?: PokemonUserMetaEntity(pokemonId = id)
+        val distinctIds = ids.distinct()
+        val existingById = distinctIds.chunked(900).flatMap { dao.getUserMetaBatch(it) }.associateBy { it.pokemonId }
+        val updated = distinctIds.map { id ->
+            val current = existingById[id] ?: PokemonUserMetaEntity(pokemonId = id)
             current.copy(
                 dexStatus = status.name,
                 caughtAt = if (status.isCaughtOrShiny && current.caughtAt == 0L) now else current.caughtAt
@@ -1540,29 +1547,92 @@ class DexRepository(
         dao.upsertUserMetaBatch(updated)
     }
 
-    // Trainer Profile & Badge Case
-    val trainerProfile: Flow<TrainerProfile> = dao.observeTrainerProfile().map { entity ->
-        if (entity == null) {
-            TrainerProfile(startedAt = System.currentTimeMillis())
+    suspend fun getUserMetaSnapshot(pokemonId: Int): PokemonUserMetaEntity? = withContext(Dispatchers.IO) {
+        dao.getUserMeta(pokemonId)
+    }
+
+    suspend fun getActiveNuzlockeRunSnapshot(): NuzlockeRunModel? = withContext(Dispatchers.IO) {
+        val e = dao.getActiveNuzlockeRunSnapshot() ?: return@withContext null
+        NuzlockeRunModel(
+            id = e.id,
+            name = e.name,
+            regionId = e.regionId,
+            regionName = e.regionName,
+            duplicateClause = e.duplicateClause,
+            setMode = e.setMode,
+            hardcoreLevelCap = e.hardcoreLevelCap,
+            levelCap = e.levelCap,
+            status = runCatching { NuzlockeRunStatus.valueOf(e.status) }.getOrDefault(NuzlockeRunStatus.ACTIVE),
+            createdAt = e.createdAt,
+            updatedAt = e.updatedAt
+        )
+    }
+
+    private fun TrainerProfileEntity?.toDomainProfile(): TrainerProfile =
+        if (this == null) {
+            TrainerProfile(startedAt = 0L)
         } else {
             TrainerProfile(
-                name = entity.name.ifBlank { "Ace Trainer" },
-                pokeDollars = entity.pokeDollars.coerceAtLeast(0),
-                earnedBadgeIds = entity.earnedBadgesCsv.split(',').filter { it.isNotBlank() }.toSet(),
-                bagItems = ExpeditionLogCodec.decodeBagMap(entity.bagSerialized),
-                trainerIdCode = entity.trainerIdCode,
-                title = entity.title.ifBlank { "Ace Trainer" },
-                motto = entity.motto,
-                battleWins = entity.battleWins.coerceAtLeast(0),
-                battleLosses = entity.battleLosses.coerceAtLeast(0),
-                totalKos = entity.totalKos.coerceAtLeast(0),
-                migrationsSeen = entity.migrationsSeen.coerceAtLeast(0),
-                startedAt = entity.startedAt,
-                badgeChimeEnabled = entity.badgeChimeEnabled,
-                cardBackDefault = entity.cardBackDefault,
-                badgePolishLevels = TrainerProfile.decodePolishMap(entity.badgePolishCsv)
+                name = name.ifBlank { "Ace Trainer" },
+                pokeDollars = pokeDollars.coerceAtLeast(0),
+                earnedBadgeIds = earnedBadgesCsv.split(',').filter { it.isNotBlank() }.toSet(),
+                bagItems = ExpeditionLogCodec.decodeBagMap(bagSerialized),
+                trainerIdCode = trainerIdCode,
+                title = title.ifBlank { "Ace Trainer" },
+                motto = motto,
+                battleWins = battleWins.coerceAtLeast(0),
+                battleLosses = battleLosses.coerceAtLeast(0),
+                totalKos = totalKos.coerceAtLeast(0),
+                migrationsSeen = migrationsSeen.coerceAtLeast(0),
+                startedAt = startedAt,
+                badgeChimeEnabled = badgeChimeEnabled,
+                cardBackDefault = cardBackDefault,
+                badgePolishLevels = TrainerProfile.decodePolishMap(badgePolishCsv)
             )
         }
+
+    // Trainer Profile & Badge Case
+    val trainerProfile: Flow<TrainerProfile> = dao.observeTrainerProfile().map { it.toDomainProfile() }
+
+    suspend fun getTrainerProfileSnapshot(): TrainerProfile = withContext(Dispatchers.IO) {
+        dao.getTrainerProfileSnapshot().toDomainProfile()
+    }
+
+    private val profileWriteMutex = kotlinx.coroutines.sync.Mutex()
+
+    /** Authoritative read-modify-write against Room so unsubscribed UI StateFlows never clobber profile data. */
+    suspend fun updateTrainerProfile(transform: (TrainerProfile) -> TrainerProfile): TrainerProfile =
+        withContext(Dispatchers.IO) {
+            profileWriteMutex.lock()
+            try {
+                val current = dao.getTrainerProfileSnapshot().toDomainProfile()
+                val next = transform(current)
+                saveTrainerProfile(next)
+                next
+            } finally {
+                profileWriteMutex.unlock()
+            }
+        }
+
+    suspend fun setBadgeEarnedAtomic(badgeId: String, earned: Boolean) = withContext(Dispatchers.IO) {
+        val existing = dao.getBadgeByIdSnapshot(badgeId) ?: return@withContext
+        dao.updateBadgeEarned(badgeId, earned, if (earned) System.currentTimeMillis() else 0L)
+        updateTrainerProfile { profile ->
+            val nextEarned = if (earned) profile.earnedBadgeIds + badgeId else profile.earnedBadgeIds - badgeId
+            profile.copy(earnedBadgeIds = nextEarned)
+        }
+        existing
+    }
+
+    suspend fun updateBadgePolishAtomic(badgeId: String, level: Int): Boolean = withContext(Dispatchers.IO) {
+        if (dao.getBadgeByIdSnapshot(badgeId) == null) return@withContext false
+        val clamped = level.coerceIn(0, 3)
+        dao.updateBadgePolish(badgeId, clamped)
+        updateTrainerProfile { profile ->
+            val nextPolish = profile.badgePolishLevels.toMutableMap().apply { put(badgeId, clamped) }
+            profile.copy(badgePolishLevels = nextPolish)
+        }
+        true
     }
 
     suspend fun saveTrainerProfile(profile: TrainerProfile) = withContext(Dispatchers.IO) {

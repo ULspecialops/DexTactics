@@ -125,6 +125,7 @@ data class BattleUnit(
     val status: MajorStatus = MajorStatus.NONE,
     val toxicCounter: Int = 1,
     val sleepTurnsLeft: Int = 0,
+    val freezeTurns: Int = 0,
     val stageAtk: Int = 0,
     val stageDef: Int = 0,
     val stageSpa: Int = 0,
@@ -339,7 +340,9 @@ data class BattleFieldState(
     val weather: Weather = Weather.NONE,
     val terrain: Terrain = Terrain.NONE,
     val trickRoomTurns: Int = 0,
-    val turnNumber: Int = 1
+    val turnNumber: Int = 1,
+    val weatherTurnsLeft: Int = 0,
+    val terrainTurnsLeft: Int = 0
 )
 
 enum class BattleEventTone { NEUTRAL, SIDE_A, SIDE_B, SUPER, RESIST, ITEM, STATUS, KO, TERA, ABILITY, HAZARD }

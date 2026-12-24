@@ -12,7 +12,7 @@ Built with **Kotlin**, **Jetpack Compose**, **Material 3** (Warm Paper Day & Twi
 [![Compose BOM](https://img.shields.io/badge/Compose_BOM-2026.06.01-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![Room](https://img.shields.io/badge/Room_DB-v14_(30_Tables)-4CAF50)](https://developer.android.com/training/data-storage/room)
 [![SDK](https://img.shields.io/badge/API-23%E2%80%9337-0284C7)](https://developer.android.com/tools/releases/platforms)
-[![Tests](https://img.shields.io/badge/Unit_%26_Robolectric-29_Suites-10B981)](#testing)
+[![Tests](https://img.shields.io/badge/Unit_%26_Robolectric-31_Suites-10B981)](#testing)
 
 </div>
 
@@ -141,7 +141,7 @@ flowchart TB
         Wallet["SessionWalletStore<br/>(SharedPrefs Poké Dollars & Bag counts)"]
     end
 
-    subgraph Domain["Pure Kotlin Domain Layer (68 files)"]
+    subgraph Domain["Pure Kotlin Domain Layer (69 files)"]
         Battle["BattleEngine · BattleAi · BattleFxEngine<br/>Rulesets · RNG · Puzzles · GameMaster"]
         BagLoop["BagItemCatalog · BagUseEngine<br/>TownDistrictEngine · LiveLoopCoordinators"]
         World["PlanetAtlasEngine · PlanetaryWorldEngine<br/>HdPlanetTextureBaker · EncounterTableEngine<br/>DexLocatorEngine · LivingDexAggregator"]
@@ -185,7 +185,7 @@ app/src/main/
     │   │   └── DexEntities.kt        # 30 @Entity tables
     │   └── remote/
     │       └── PokeApiService.kt     # PokéAPI v2 Retrofit service
-    ├── domain/                       # 68 pure-Kotlin engine, ecology, Bag & codec files
+    ├── domain/                       # 69 pure-Kotlin engine, ecology, Bag & codec files
     └── ui/
         ├── DexTacticsViewModel.kt    # Central StateFlow holder & background builders
         ├── map/                      # 7 GPU/chunk renderer & perf detection files
@@ -261,7 +261,7 @@ Room database (`dextactics.db`) is at **version 14** with **30 entities** (inclu
 
 ## Testing
 
-All **30 test suites** run locally on the JVM (unit tests + Robolectric) with no emulator required:
+All **31 test suites** run locally on the JVM (unit tests + Robolectric) with no emulator required:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -269,10 +269,10 @@ All **30 test suites** run locally on the JVM (unit tests + Robolectric) with no
 
 | Area | Suites |
 | --- | --- |
-| **Core, Optimization & Persistence (7)** | `RoomMigrationTest`, `OptimizationZeroRegressionTest`, `DsExpansionAndPerfTest`, `MainlineMechanicsTest`, `AllOutUpgradeTest`, `ExampleUnitTest`, `ExampleRobolectricTest` |
+| **Core, Optimization & Persistence (8)** | `RoomMigrationTest`, `AuditRegressionTest`, `OptimizationZeroRegressionTest`, `DsExpansionAndPerfTest`, `MainlineMechanicsTest`, `AllOutUpgradeTest`, `ExampleUnitTest`, `ExampleRobolectricTest` |
 | **Battle Engine (6)** | `Phase1EngineTest`, `Phase2SkipTest`, `Phase3MultiBattleTest`, `Phase4TeamBuilderTest`, `Phase5ArenaAndGmTest`, `Phase6ExtrasTest` |
 | **Live Loop, Bag & Theme (4)** | `PlayableBagAndThemeTest`, `UnifiedLiveLoopTest`, `LiveLoopsAndHitTest`, `NextGenExpansionTest` |
-| **World Atlas, Planet & GM (12)** | `WorldAtlasEngineTest`, `PlanetAtlasAndUniversalPerfTest`, `PlanetaryAndEcologyInvariantTest`, `EncounterTableAndLandmassTest`, `HdPlanetEngineTest`, `AtlasEcologyAndStreamingTest`, `AtlasOverhaulTest`, `AtlasPolishAndPhasesTest`, `AtlasSimulationAndPerfTest`, `AtlasV3AndPerfTest`, `DsPixelAtlasAndUltraPerfTest`, `HardwareAndGmSuiteTest` |
+| **World Atlas, Planet & GM (13)** | `WorldAtlasEngineTest`, `PlanetAtlasAndUniversalPerfTest`, `PlanetaryAndEcologyInvariantTest`, `EncounterTableAndLandmassTest`, `HdPlanetEngineTest`, `AtlasEcologyAndStreamingTest`, `AtlasOverhaulTest`, `AtlasPolishAndPhasesTest`, `AtlasSimulationAndPerfTest`, `AtlasV3AndPerfTest`, `DsPixelAtlasAndUltraPerfTest`, `HardwareAndGmSuiteTest`, `NaturalNamingAndRerollTest` |
 
 ---
 

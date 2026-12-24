@@ -59,15 +59,10 @@ object HdPlanetTextureBaker {
     const val MOON_W = 256
     const val MOON_H = 128
 
-    // Decoupled single-slot caches so switching GlobeLayerMode or darkTheme skips Sobel + FBM cloud bakes!
-    @Volatile private var cachedNormalKey: String = ""
-    @Volatile private var cachedNormalData: IntArray? = null
-    @Volatile private var cachedCloudKey: String = ""
-    @Volatile private var cachedCloudData: ByteArray? = null
-    @Volatile private var cachedPickKey: String = ""
-    @Volatile private var cachedPickData: ShortArray? = null
-    @Volatile private var cachedPlacementsKey: String = ""
-    @Volatile private var cachedPlacementsData: List<PlanetRegionPlacement>? = null
+    // Decoupled single-slot atomic caches so switching GlobeLayerMode or darkTheme skips Sobel + FBM cloud bakes safely!
+    @Volatile private var cachedNormal: Pair<String, IntArray>? = null
+    @Volatile private var cachedCloud: Pair<String, ByteArray>? = null
+    @Volatile private var cachedPick: Pair<String, ShortArray>? = null
 
     // Reusable bake scratch buffers (eliminates ~3MB transient allocs per 1024x512 bake on 2-3GB phones)
     private val scratchLock = Any()
@@ -77,10 +72,9 @@ object HdPlanetTextureBaker {
     private var scratchLights: ByteArray? = null
 
     fun trimCaches() {
-        cachedNormalKey = ""; cachedNormalData = null
-        cachedCloudKey = ""; cachedCloudData = null
-        cachedPickKey = ""; cachedPickData = null
-        cachedPlacementsKey = ""; cachedPlacementsData = null
+        cachedNormal = null
+        cachedCloud = null
+        cachedPick = null
         synchronized(scratchLock) {
             trimEpoch++
             scratchHeight = null
@@ -231,13 +225,17 @@ object HdPlanetTextureBaker {
             nightLights.fill(0)
         }
 
-        val geoKey = "${world.id}_${world.seed}_${atlas.settings.seaLevel}_${atlas.settings.continentCount}_${atlas.settings.roughness}_${w}x${h}"
+        val pinsSig = world.pins.fold(world.pins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
+        val geoKey = "${world.id}_${world.seed}_${atlas.settings.seaLevel}_${atlas.settings.continentCount}_${atlas.settings.roughness}_${w}x${h}_$pinsSig"
         val cloudDensityKey = "${world.seed}_${(atlas.settings.cloudDensity * 100f).toInt()}"
         val pickKey = "${world.id}_${world.seed}_${atlas.settings.shareCode()}"
-        val reuseNormal = (cachedNormalKey == geoKey && cachedNormalData?.size == w * h)
-        val reuseCloud = (cachedCloudKey == cloudDensityKey && cachedCloudData?.size == CLOUD_W * CLOUD_H)
-        val reusePick = (cachedPickKey == pickKey && cachedPickData != null)
-        val normalWaterLight = if (reuseNormal) cachedNormalData!! else IntArray(w * h)
+        val normalSnap = cachedNormal?.takeIf { it.first == geoKey && it.second.size == w * h }?.second
+        val cloudSnap = cachedCloud?.takeIf { it.first == cloudDensityKey && it.second.size == CLOUD_W * CLOUD_H }?.second
+        val pickSnap = cachedPick?.takeIf { it.first == pickKey }?.second
+        val reuseNormal = normalSnap != null
+        val reuseCloud = cloudSnap != null
+        val reusePick = pickSnap != null
+        val normalWaterLight = normalSnap ?: IntArray(w * h)
 
         // Rich, realistic satellite-inspired color palette for Biomes mode
         val colTrench = 0x051933
@@ -423,7 +421,7 @@ object HdPlanetTextureBaker {
                             mixRgb(scaleRgb(bandBase, 0.76f + hNorm * 0.22f), chevron, if (flowRipple > 0.82f) 0.48f else 0.16f)
                         }
                         GlobeLayerMode.FACTIONS -> {
-                            val facIdx = ((ownerId.toInt() and 0x7FFF) + abs(seedInt)) % factionPalette.size
+                            val facIdx = ((ownerId.toInt() and 0x7FFF) + (seedInt and 0x7FFFFFFF)) % factionPalette.size
                             val fColor = factionPalette[facIdx]
                             val lId = atlas.regionIdAt(axNear - 1, ayNear)
                             val rId = atlas.regionIdAt(axNear + 1, ayNear)
@@ -436,7 +434,7 @@ object HdPlanetTextureBaker {
                             }
                         }
                         GlobeLayerMode.CAMPAIGN_PROGRESS -> {
-                            val regHash = abs((ownerId.toInt() * 1103515245 + seedInt) ushr 16) % 100
+                            val regHash = (((ownerId.toInt() * 1103515245 + seedInt) ushr 16) and 0x7FFFFFFF) % 100
                             val tint = when {
                                 regHash < 38 -> 0x3CB868 // Cleared / explored emerald
                                 regHash < 70 -> 0xE6B948 // Active frontier gold
@@ -560,14 +558,13 @@ object HdPlanetTextureBaker {
                     normalWaterLight[idx] = (lightByte shl 24) or (rByte shl 16) or (gByte shl 8) or specByte
                 }
             }
-            cachedNormalData = normalWaterLight
-            cachedNormalKey = geoKey
+            cachedNormal = geoKey to normalWaterLight
         }
 
         // Pass 3: Seamless domain-warped cyclonic FBM cloud map (skipped if seed+density unchanged!)
         val clouds: ByteArray
-        if (reuseCloud) {
-            clouds = cachedCloudData!!
+        if (cloudSnap != null) {
+            clouds = cloudSnap
         } else {
             val cloudDensity = (atlas.settings.cloudDensity).coerceIn(0.1f, 1.0f)
             val baked = ByteArray(CLOUD_W * CLOUD_H)
@@ -594,21 +591,13 @@ object HdPlanetTextureBaker {
                 }
             }
             clouds = baked
-            cachedCloudData = baked
-            cachedCloudKey = cloudDensityKey
+            cachedCloud = cloudDensityKey to baked
         }
 
         // Reuse exact regionIdMap when world layout is unchanged
-        val pickMap = if (reusePick) {
-            cachedPickData!!
-        } else {
-            atlas.regionIdMap.copyOf().also {
-                cachedPickData = it
-                cachedPickKey = pickKey
-            }
+        val pickMap = pickSnap ?: atlas.regionIdMap.copyOf().also {
+            cachedPick = pickKey to it
         }
-        cachedPlacementsKey = pickKey
-        cachedPlacementsData = placements
 
         synchronized(scratchLock) {
             if (trimEpoch == acquiredEpoch) {

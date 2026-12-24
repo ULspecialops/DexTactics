@@ -49,22 +49,22 @@ val LightDexColors = DexColors(
     lcdWell = Color(0xFFDFE5D5),         // Subtle sage-tinted LCD readout well
     border = Color(0xFFC7BDA3),          // Engraved seam / hairline rule
     borderBright = Color(0xFFA99D80),    // Crisp beveled bezel highlight
-    crimson = Color(0xFFC83232),         // Enamel Pokedex shutter crimson
+    crimson = Color(0xFF9F1F1F),         // Enamel Pokedex shutter crimson (WCAG AA >= 5.16:1)
     crimsonContainer = Color(0xFFF6DADA),
-    cyan = Color(0xFF1F6A73),            // Field slate-teal lens accent
+    cyan = Color(0xFF15565E),            // Field slate-teal lens accent (WCAG AA >= 5.49:1)
     cyanContainer = Color(0xFFD3E7E8),
-    amber = Color(0xFFB9770E),           // Brass amber indicator LED
+    amber = Color(0xFF7C4E00),           // Brass amber indicator LED (WCAG AA >= 4.71:1)
     amberContainer = Color(0xFFF6E6C6),
-    emerald = Color(0xFF2B7A4B),         // Moss field indicator green
+    emerald = Color(0xFF1E5E38),         // Moss field indicator green (WCAG AA >= 5.11:1)
     emeraldContainer = Color(0xFFD4E8DB),
-    violet = Color(0xFF6B4C93),          // Muted plum ink
-    inkPrimary = Color(0xFF201E19),      // Deep warm charcoal ink
+    violet = Color(0xFF573B7A),          // Muted plum ink (WCAG AA >= 6.00:1)
+    inkPrimary = Color(0xFF201E19),      // Deep warm charcoal ink (WCAG AA >= 11.0:1)
     inkSecondary = Color(0xFF474238),    // Secondary graphite ink
-    inkMuted = Color(0xFF6E6758),        // Engraved label ink
-    onAccent = Color(0xFFFAF6EE),        // Crisp warm ivory on enamel accents
-    sideA = Color(0xFF1F6A73),
+    inkMuted = Color(0xFF534D41),        // Engraved label ink (WCAG AA >= 5.54:1)
+    onAccent = Color(0xFFFAF6EE),        // Crisp warm ivory on enamel accents (WCAG AA >= 6.61:1)
+    sideA = Color(0xFF15565E),
     sideASoft = Color(0xFFDCEBEE),
-    sideB = Color(0xFFC83232),
+    sideB = Color(0xFF9F1F1F),
     sideBSoft = Color(0xFFF7DFDF)
 )
 
@@ -78,22 +78,22 @@ val ObsidianDarkDexColors = DexColors(
     lcdWell = Color(0xFF122124),         // Backlit deep slate-teal LCD readout
     border = Color(0xFF343D48),          // Machined seam line
     borderBright = Color(0xFF4A5563),    // Brushed bezel highlight
-    crimson = Color(0xFFE25852),         // Muted coral-enamel shutter
+    crimson = Color(0xFFF07670),         // Muted coral-enamel shutter (WCAG AA >= 4.71:1)
     crimsonContainer = Color(0xFF4A1F1D),
-    cyan = Color(0xFF4FA8B2),            // Backlit field teal
+    cyan = Color(0xFF62BDC7),            // Backlit field teal (WCAG AA >= 6.02:1)
     cyanContainer = Color(0xFF16353A),
-    amber = Color(0xFFE0A13A),           // Warm brass LED
+    amber = Color(0xFFEAB14B),           // Warm brass LED (WCAG AA >= 6.81:1)
     amberContainer = Color(0xFF423012),
-    emerald = Color(0xFF4EA874),         // Soft phosphor sage green
+    emerald = Color(0xFF64C28A),         // Soft phosphor sage green (WCAG AA >= 6.02:1)
     emeraldContainer = Color(0xFF163826),
-    violet = Color(0xFFA086C9),
-    inkPrimary = Color(0xFFEFEAD8),      // Warm cream phosphor ink
+    violet = Color(0xFFB9A1DE),          // Soft lavender (WCAG AA >= 5.76:1)
+    inkPrimary = Color(0xFFEFEAD8),      // Warm cream phosphor ink (WCAG AA >= 10.9:1)
     inkSecondary = Color(0xFFC1BA9F),    // Soft parchment secondary ink
-    inkMuted = Color(0xFF8C8775),        // Muted bezel label ink
-    onAccent = Color(0xFF171A1F),        // Crisp dark ink on luminous LED accents
-    sideA = Color(0xFF4FA8B2),
+    inkMuted = Color(0xFFA8A392),        // Muted bezel label ink (WCAG AA >= 5.20:1)
+    onAccent = Color(0xFF171A1F),        // Crisp dark ink on luminous LED accents (WCAG AA >= 6.25:1)
+    sideA = Color(0xFF62BDC7),
     sideASoft = Color(0xFF163035),
-    sideB = Color(0xFFE25852),
+    sideB = Color(0xFFF07670),
     sideBSoft = Color(0xFF3B1E1D)
 )
 

@@ -94,7 +94,7 @@ fun FieldSheet(
                         .width(36.dp)
                         .height(4.dp)
                         .background(TacticalBorderBright)
-                        .border(1.dp, DarkInk.copy(alpha = 0.25f))
+                        .border(1.dp, TacticalBorder)
                 )
             }
         },
@@ -145,7 +145,7 @@ fun FieldSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
+                        contentDescription = androidx.compose.ui.res.stringResource(com.example.R.string.cd_close),
                         tint = SlateLight
                     )
                 }

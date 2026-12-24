@@ -122,16 +122,20 @@ object BattleEffectsRegistry {
         moveType: PokeType,
         moveCategory: MoveCategory,
         attackerBurned: Boolean,
-        attackerFlashFire: Boolean
+        attackerFlashFire: Boolean,
+        attackerHasStatus: Boolean = attackerBurned,
+        hasSecondaryEffect: Boolean = false,
+        isContactMove: Boolean = (moveCategory == MoveCategory.PHYSICAL),
+        isPunchMove: Boolean = false
     ): Double {
         val ab = normalizeAbility(attackerAbility)
         var mult = 1.0
         if (ab == "technician" && movePower in 1..60) mult *= 1.5
         if ((ab == "huge-power" || ab == "pure-power") && moveCategory == MoveCategory.PHYSICAL) mult *= 2.0
-        if (ab == "sheer-force") mult *= 1.3
-        if (ab == "tough-claws" && moveCategory == MoveCategory.PHYSICAL) mult *= 1.3
-        if (ab == "iron-fist" && moveCategory == MoveCategory.PHYSICAL) mult *= 1.15
-        if (ab == "guts" && attackerBurned && moveCategory == MoveCategory.PHYSICAL) mult *= 1.5
+        if (ab == "sheer-force" && hasSecondaryEffect) mult *= 1.3
+        if (ab == "tough-claws" && isContactMove) mult *= 1.3
+        if (ab == "iron-fist" && isPunchMove) mult *= 1.2
+        if (ab == "guts" && attackerHasStatus && moveCategory == MoveCategory.PHYSICAL) mult *= 1.5
         if (attackerFlashFire && moveType == PokeType.FIRE) mult *= 1.5
         return mult
     }
@@ -141,16 +145,25 @@ object BattleEffectsRegistry {
         defenderAtFullHp: Boolean,
         moveType: PokeType,
         typeEffectiveness: Double,
-        isCritical: Boolean
+        isCritical: Boolean,
+        moveCategory: MoveCategory = MoveCategory.PHYSICAL
     ): Double {
         val ab = normalizeAbility(defenderAbility)
         var mult = 1.0
         if ((ab == "multiscale" || ab == "shadow-shield") && defenderAtFullHp) mult *= 0.5
         if ((ab == "filter" || ab == "solid-rock" || ab == "prism-armor") && typeEffectiveness >= 2.0) mult *= 0.75
         if (ab == "thick-fat" && (moveType == PokeType.FIRE || moveType == PokeType.ICE)) mult *= 0.5
-        if (ab == "ice-scales" && !isCritical) mult *= 0.5
+        if (ab == "ice-scales" && moveCategory == MoveCategory.SPECIAL) mult *= 0.5
         return mult
     }
+
+    fun isPunchMove(apiName: String): Boolean = apiName.lowercase() in setOf(
+        "bullet-punch", "comet-punch", "dizzy-punch", "double-iron-bash", "drain-punch",
+        "dynamic-punch", "fire-punch", "focus-punch", "hammer-arm", "headlong-rush",
+        "ice-hammer", "ice-punch", "jet-punch", "mach-punch", "mega-punch", "meteor-mash",
+        "plasma-fists", "power-up-punch", "rage-fist", "shadow-punch", "sky-uppercut",
+        "surging-strikes", "thunder-punch", "wicked-blow"
+    )
 
     fun isAdaptability(ability: String): Boolean = normalizeAbility(ability) == "adaptability"
     fun isUnaware(ability: String): Boolean = normalizeAbility(ability) == "unaware"

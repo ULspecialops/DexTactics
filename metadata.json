@@ -2,5 +2,5 @@
   "name": "DexTactics",
   "description": "Offline-first Pokémon tactical companion, battle simulator with playable Bag and dual-screen tablet support, Team Builder, and 3D OpenGL ES procedural TTRPG World Atlas powered by Room v14.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

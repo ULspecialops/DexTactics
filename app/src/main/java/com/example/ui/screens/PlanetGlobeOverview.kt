@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -198,6 +199,8 @@ fun PlanetGlobeOverview(
     migrationSnapshot: com.example.domain.MigrationRouteSnapshot? = null,
     onLocateSpecies: (Int) -> Unit = {},
     onMigrationInspected: (String) -> Unit = {},
+    chromeCollapsed: Boolean = false,
+    onRequestCollapseChrome: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -562,63 +565,72 @@ fun PlanetGlobeOverview(
     val tiltDeg = PlanetAtlasEngine.axialTiltForSeason(activeSeason)
     val coverageText = activeAtlas?.coverageMessage ?: "${placements.size} regions"
 
+    val latestChromeCollapsed by rememberUpdatedState(chromeCollapsed)
+    val latestSetChromeCollapsed by rememberUpdatedState(onRequestCollapseChrome)
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Compact machined orbital telemetry & action toolbar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Collapsible machined orbital telemetry & action toolbar
+        AnimatedVisibility(
+            visible = !chromeCollapsed,
+            enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
         ) {
-            LcdWell(modifier = Modifier.weight(1f)) {
-                Column {
-                    Text(
-                        text = "${if (hudLatDeg >= 0) "${hudLatDeg}°N" else "${-hudLatDeg}°S"} · ${if (hudLonDeg >= 0) "${hudLonDeg}°E" else "${-hudLonDeg}°W"}",
-                        fontFamily = IbmPlexMonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = IceWhite,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "${activeSeason.shortLabel.uppercase()} ${if (tiltDeg >= 0) "+" else ""}${tiltDeg}° · ${layerMode.shortLabel.uppercase()} · ${if (useGlRenderer) "GPU" else "CPU"}",
-                        fontFamily = IbmPlexMonoFontFamily,
-                        fontSize = 9.sp,
-                        color = SlateMuted,
-                        maxLines = 1
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LcdWell(modifier = Modifier.weight(1f)) {
+                    Column {
+                        Text(
+                            text = "${if (hudLatDeg >= 0) "${hudLatDeg}°N" else "${-hudLatDeg}°S"} · ${if (hudLonDeg >= 0) "${hudLonDeg}°E" else "${-hudLonDeg}°W"}",
+                            fontFamily = IbmPlexMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IceWhite,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "${activeSeason.shortLabel.uppercase()} ${if (tiltDeg >= 0) "+" else ""}${tiltDeg}° · ${layerMode.shortLabel.uppercase()} · ${if (useGlRenderer) "GPU" else "CPU"}",
+                            fontFamily = IbmPlexMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = SlateMuted,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (!isMigratedLegacy) {
+                    OrbitalChipButton(
+                        icon = Icons.Rounded.Public,
+                        label = "Sync",
+                        contentDesc = "Sync legacy world to planetary latitude belts",
+                        tint = Color.Black,
+                        bg = TacticalAmber.copy(alpha = 0.94f),
+                        borderColor = TacticalAmber,
+                        textColor = Color.Black,
+                        tag = "planet_migrate_btn",
+                        onClick = onMigrateToPlanet
                     )
                 }
-            }
-            if (!isMigratedLegacy) {
                 OrbitalChipButton(
-                    icon = Icons.Rounded.Public,
-                    label = "Sync",
-                    contentDesc = "Sync legacy world to planetary latitude belts",
-                    tint = Color.Black,
-                    bg = TacticalAmber.copy(alpha = 0.94f),
-                    borderColor = TacticalAmber,
-                    textColor = Color.Black,
-                    tag = "planet_migrate_btn",
-                    onClick = onMigrateToPlanet
+                    icon = Icons.Rounded.Tune,
+                    label = "Settings",
+                    contentDesc = "Open Map Settings and share codes",
+                    tint = TacticalAmber,
+                    tag = "planet_forge_btn",
+                    onClick = onOpenWorldForge
+                )
+                OrbitalChipButton(
+                    icon = Icons.Rounded.Layers,
+                    label = "Layers",
+                    contentDesc = "Open globe layers and atmosphere sheet",
+                    tint = ScannerCyan,
+                    tag = "planet_layers_btn",
+                    onClick = { showLayersSheet = true }
                 )
             }
-            OrbitalChipButton(
-                icon = Icons.Rounded.Tune,
-                label = "Settings",
-                contentDesc = "Open Map Settings and share codes",
-                tint = TacticalAmber,
-                tag = "planet_forge_btn",
-                onClick = onOpenWorldForge
-            )
-            OrbitalChipButton(
-                icon = Icons.Rounded.Layers,
-                label = "Layers",
-                contentDesc = "Open globe layers and atmosphere sheet",
-                tint = ScannerCyan,
-                tag = "planet_layers_btn",
-                onClick = { showLayersSheet = true }
-            )
         }
 
         // Main HD 3D Orbital Planet Viewport
@@ -626,7 +638,7 @@ fun PlanetGlobeOverview(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = if (chromeCollapsed) 4.dp else 10.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .border(1.5.dp, TacticalBorder, RoundedCornerShape(4.dp))
                 .background(Color(0xFF040814))
@@ -634,9 +646,14 @@ fun PlanetGlobeOverview(
             val wPx = constraints.maxWidth.toFloat()
             val hPx = constraints.maxHeight.toFloat()
             val centerX = wPx * 0.5f
-            val centerY = hPx * 0.46f
-            // Slightly tighter base radius so tilted rings & orbiting moon breathe cleanly inside the bezel!
-            val baseRadius = minOf(wPx, hPx) * (if (showRings) 0.34f else 0.39f)
+            val centerY = hPx * (if (chromeCollapsed) 0.48f else 0.46f)
+            // Breathing room for tilted rings & orbiting moon; expands when upper UI hides!
+            val baseRadius = minOf(wPx, hPx) * when {
+                chromeCollapsed && showRings -> 0.37f
+                chromeCollapsed -> 0.42f
+                showRings -> 0.34f
+                else -> 0.39f
+            }
 
             val latestCenterX by rememberUpdatedState(centerX)
             val latestCenterY by rememberUpdatedState(centerY)
@@ -698,6 +715,9 @@ fun PlanetGlobeOverview(
                             camera.targetPitch = null
                             camera.isDragging = true
                             val nextZoom = (camera.zoom * zoom).coerceIn(0.78f, 2.50f)
+                            if (!latestChromeCollapsed && (nextZoom > 1.18f || pan.y < -18f)) {
+                                latestSetChromeCollapsed(true)
+                            }
                             camera.zoom = nextZoom
                             val effR = (latestBaseRadius * nextZoom).coerceAtLeast(60f)
                             glFrameState.radiusPx = effR

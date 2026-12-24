@@ -253,17 +253,17 @@ private fun LocatorTabChip(
         color = if (selected) accent else ObsidianBg,
         border = BorderStroke(1.dp, if (selected) accent else TacticalBorder),
         modifier = Modifier
-            .heightIn(min = 34.dp)
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
                 fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 9.5.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
             )

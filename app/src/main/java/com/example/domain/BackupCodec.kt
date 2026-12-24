@@ -7,10 +7,17 @@ import org.json.JSONObject
  * Pure Kotlin full backup & restore JSON serializer for teams and battle replays.
  * Designed to pair with Android SAF CreateDocument / OpenDocument (zero storage permissions).
  */
+data class BackupWalletSnapshot(
+    val pokeDollars: Int,
+    val bag: Map<String, Int> = emptyMap(),
+    val gmInfiniteMoney: Boolean = false
+)
+
 data class FullBackupPayload(
     val teams: List<TeamWithMembers>,
     val replays: List<BattleReplayModel>,
-    val exportedAt: Long
+    val exportedAt: Long,
+    val wallet: BackupWalletSnapshot? = null
 )
 
 object BackupCodec {
@@ -18,7 +25,8 @@ object BackupCodec {
     fun exportBackup(
         teams: List<TeamWithMembers>,
         replays: List<BattleReplayModel>,
-        exportedAt: Long = System.currentTimeMillis()
+        exportedAt: Long = System.currentTimeMillis(),
+        wallet: BackupWalletSnapshot? = null
     ): String {
         val root = JSONObject()
         root.put("schema", "dextactics-backup-v1")
@@ -71,12 +79,48 @@ object BackupCodec {
             replaysArr.put(JSONObject(ReplayCodec.exportReplay(r)))
         }
         root.put("replays", replaysArr)
+        wallet?.let { w ->
+            val bagObj = JSONObject()
+            w.bag.forEach { (k, v) -> if (v > 0) bagObj.put(k, v) }
+            root.put(
+                "wallet",
+                JSONObject()
+                    .put("pokeDollars", w.pokeDollars.coerceAtLeast(0))
+                    .put("gmInfiniteMoney", w.gmInfiniteMoney)
+                    .put("bag", bagObj)
+            )
+        }
         return root.toString(2)
     }
 
     fun importBackup(json: String): Result<FullBackupPayload> = runCatching {
         val root = JSONObject(json)
+        val schema = root.optString("schema", "")
+        if (schema.isNotEmpty() && schema != "dextactics-backup-v1") {
+            throw IllegalArgumentException("Unsupported backup schema: $schema")
+        }
+        require(root.has("teams") || root.has("replays") || root.has("wallet")) {
+            "Backup JSON is missing teams, replays, and wallet sections."
+        }
         val exportedAt = root.optLong("exportedAt", System.currentTimeMillis())
+
+        val wallet = root.optJSONObject("wallet")?.let { wObj ->
+            val bagMap = mutableMapOf<String, Int>()
+            val bagObj = wObj.optJSONObject("bag")
+            if (bagObj != null) {
+                val keys = bagObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val count = bagObj.optInt(k, 0)
+                    if (count > 0) bagMap[k] = count
+                }
+            }
+            BackupWalletSnapshot(
+                pokeDollars = wObj.optInt("pokeDollars", 0).coerceAtLeast(0),
+                bag = bagMap,
+                gmInfiniteMoney = wObj.optBoolean("gmInfiniteMoney", false)
+            )
+        }
 
         val teams = mutableListOf<TeamWithMembers>()
         val teamsArr = root.optJSONArray("teams") ?: JSONArray()
@@ -155,7 +199,7 @@ object BackupCodec {
             ReplayCodec.importReplay(replaysArr.getJSONObject(i).toString()).getOrNull()?.let(replays::add)
         }
 
-        FullBackupPayload(teams = teams, replays = replays, exportedAt = exportedAt)
+        FullBackupPayload(teams = teams, replays = replays, exportedAt = exportedAt, wallet = wallet)
     }
 
     private fun statsToJson(s: StatsBlock): JSONObject = JSONObject()

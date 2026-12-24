@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CatchingPokemon
-import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFireDepartment
@@ -101,6 +100,14 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val vm: DexTacticsViewModel = viewModel()
+            LaunchedEffect(savedInstanceState) {
+                if (savedInstanceState != null) {
+                    val savedName = savedInstanceState.getString(KEY_CURRENT_TAB)
+                    MainTab.entries.firstOrNull { it.name == savedName }?.let(vm::selectTab)
+                }
+            }
+            val currentTab by vm.currentTab.collectAsStateWithLifecycle()
+            lastKnownTab = currentTab
             val darkTheme by vm.darkTheme.collectAsStateWithLifecycle()
             val largeText by vm.largeText.collectAsStateWithLifecycle()
             val colorBlindTypes by vm.colorBlindTypes.collectAsStateWithLifecycle()
@@ -129,12 +136,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var lastKnownTab: MainTab = MainTab.POKEDEX
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_CURRENT_TAB, lastKnownTab.name)
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             RegionBitmapRenderer.trimMemory()
             ChunkedAtlasRenderer.trimMemory()
         }
+    }
+
+    companion object {
+        private const val KEY_CURRENT_TAB = "dex_tactics_current_tab_v1"
     }
 }
 
@@ -554,7 +572,9 @@ private fun AtlasTabHost(viewModel: DexTacticsViewModel) {
         onUseBagMedicineOnTeam = viewModel::useBagMedicineOnTeam,
         onConsumeFieldItem = viewModel::consumeBagFieldItem,
         onRerollWorldNames = viewModel::rerollWorldNames,
-        onResetGroupNames = viewModel::resetGroupNamesForWorld
+        onResetGroupNames = viewModel::resetGroupNamesForWorld,
+        onToggleGmInfiniteMoney = viewModel::setGmInfiniteMoney,
+        onGrantDollars = { amt -> viewModel.grantPokeDollars(amt, "Atlas Party") }
     )
 }
 
@@ -596,6 +616,7 @@ private fun ToolsTabHost(viewModel: DexTacticsViewModel) {
     val nuzlockeEncounters by viewModel.nuzlockeEncounters.collectAsStateWithLifecycle()
     val shinyHunts by viewModel.shinyHunts.collectAsStateWithLifecycle()
     val gymLeagueNodes by viewModel.gymLeagueNodes.collectAsStateWithLifecycle()
+    val sessionWallet by viewModel.sessionWallet.collectAsStateWithLifecycle()
     val ttrpgWorlds by viewModel.ttrpgWorlds.collectAsStateWithLifecycle()
     val activeWorldId by viewModel.activeWorldId.collectAsStateWithLifecycle()
     val activeRegionId by viewModel.activeRegionId.collectAsStateWithLifecycle()
@@ -682,6 +703,10 @@ private fun ToolsTabHost(viewModel: DexTacticsViewModel) {
         initiativeUnits = initiativeUnits,
         initiativeTrickRoom = initiativeTrickRoom,
         initiativeRound = initiativeRound,
+        sessionWallet = sessionWallet,
+        onToggleGmInfiniteMoney = viewModel::setGmInfiniteMoney,
+        onGrantDollars = viewModel::grantPokeDollars,
+        onSetDollars = viewModel::setPokeDollars,
         onAddInitiativeByDex = viewModel::addInitiativeUnitByDex,
         onLoadTeamToInitiative = viewModel::loadTeamIntoInitiative,
         onUpdateInitiativeUnit = viewModel::updateInitiativeUnit,
