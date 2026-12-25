@@ -1188,6 +1188,8 @@ object BattleEngine {
             }
 
             var totalDealtByAttack = 0
+            var hitAnyTarget = false
+            var sheerForceApplied = false
 
             for (defSlot in targets) {
                 atk = getUnit(actorSlot) ?: break
@@ -1372,6 +1374,9 @@ object BattleEngine {
                         )
                     } else {
                         val hasSec = move.ailmentChancePct > 0 || move.flinchChancePct > 0 || move.inflictsConfusion || move.statChanges.any { !it.targetSelf && it.chancePct < 100 }
+                        if (hasSec && BattleEffectsRegistry.normalizeAbility(atk.ability) == "sheer-force") {
+                            sheerForceApplied = true
+                        }
                         val rawRes = MainlineMechanics.calculateDamage(
                             attackerLevel = atk.level,
                             attackerStats = atkPair.first,
@@ -1538,13 +1543,14 @@ object BattleEngine {
                     setUnit(actorSlot, atk)
                 }
 
+                if (hitsLanded > 0) hitAnyTarget = true
                 if (hitsLanded > 1) log("Hit $hitsLanded times!", BattleEventTone.NEUTRAL)
 
                 def = getUnit(defSlot) ?: continue
                 atk = getUnit(actorSlot) ?: break
 
-                // Secondary effects (only when direct damage landed, not blocked by active Substitute)
-                if (hitsLanded > 0 && !def.isFainted && (!hitSub || subBrokenThisMove)) {
+                // Secondary effects (only when direct damage landed, not blocked by active Substitute, and not suppressed by Sheer Force)
+                if (hitsLanded > 0 && !def.isFainted && (!hitSub || subBrokenThisMove) && !sheerForceApplied) {
                     // Flinch (Astonish, Fake Out, Iron Head, Air Slash, Rock Slide, etc.)
                     if (spec.flinchChancePct > 0 && !def.hasActedThisTurn) {
                         val flinchHit = when (atkGm.forceSecondary) {
@@ -1635,36 +1641,42 @@ object BattleEngine {
                 }
             }
 
-            // Post-attack self effects: recoil, drain, Life Orb, self stat changes, pivot switch
+            // Post-attack self effects: recoil/drain/Life Orb require actual HP damage; self stat drops & pivot switch fire even on Substitute hit
             atk = getUnit(actorSlot) ?: continue
-            if (!atk.isFainted && totalDealtByAttack > 0) {
-                if (spec.recoilFraction > 0.0 && !BattleEffectsRegistry.hasMagicGuard(atk.ability)) {
-                    val rec = (totalDealtByAttack * spec.recoilFraction).toInt().coerceAtLeast(1)
-                    atk = atk.copy(currentHp = (atk.currentHp - rec).coerceAtLeast(0))
-                    log("${atk.name} took $rec recoil damage!", BattleEventTone.STATUS)
-                }
-                if (spec.drainFraction > 0.0 && atk.currentHp < atk.maxHp) {
-                    val heal = (totalDealtByAttack * spec.drainFraction).toInt().coerceAtLeast(1)
-                    atk = atk.copy(currentHp = (atk.currentHp + heal).coerceAtMost(atk.maxHp))
-                    log("${atk.name} drained $heal HP!", BattleEventTone.ITEM)
-                }
-                if (atk.activeItem == HeldItem.LIFE_ORB && !atk.isFainted && !BattleEffectsRegistry.hasMagicGuard(atk.ability)) {
-                    val recoil = (atk.maxHp / 10).coerceAtLeast(1)
-                    atk = atk.copy(currentHp = (atk.currentHp - recoil).coerceAtLeast(0))
-                    log("${atk.name} lost $recoil HP from Life Orb.", BattleEventTone.ITEM)
-                }
-                setUnit(actorSlot, atk)
-                spec.statChanges.filter { it.targetSelf }.forEach { sc ->
-                    if (sc.chancePct >= 100 || nextInt(100) < sc.chancePct) {
-                        applyStageChange(actorSlot, sc.stat, sc.stages)
+            if (!atk.isFainted && (totalDealtByAttack > 0 || hitAnyTarget)) {
+                if (totalDealtByAttack > 0) {
+                    if (spec.recoilFraction > 0.0 && !BattleEffectsRegistry.hasMagicGuard(atk.ability)) {
+                        val rec = (totalDealtByAttack * spec.recoilFraction).toInt().coerceAtLeast(1)
+                        atk = atk.copy(currentHp = (atk.currentHp - rec).coerceAtLeast(0))
+                        log("${atk.name} took $rec recoil damage!", BattleEventTone.STATUS)
                     }
+                    if (spec.drainFraction > 0.0 && atk.currentHp < atk.maxHp) {
+                        val heal = (totalDealtByAttack * spec.drainFraction).toInt().coerceAtLeast(1)
+                        atk = atk.copy(currentHp = (atk.currentHp + heal).coerceAtMost(atk.maxHp))
+                        log("${atk.name} drained $heal HP!", BattleEventTone.ITEM)
+                    }
+                    if (atk.activeItem == HeldItem.LIFE_ORB && !sheerForceApplied && !atk.isFainted && !BattleEffectsRegistry.hasMagicGuard(atk.ability)) {
+                        val recoil = (atk.maxHp / 10).coerceAtLeast(1)
+                        atk = atk.copy(currentHp = (atk.currentHp - recoil).coerceAtLeast(0))
+                        log("${atk.name} lost $recoil HP from Life Orb.", BattleEventTone.ITEM)
+                    }
+                    setUnit(actorSlot, atk)
                 }
-                atk = getUnit(actorSlot) ?: continue
-                if (atk.isFainted) {
+                if (hitAnyTarget) {
+                    spec.statChanges.filter { it.targetSelf }.forEach { sc ->
+                        if (sc.chancePct >= 100 || nextInt(100) < sc.chancePct) {
+                            applyStageChange(actorSlot, sc.stat, sc.stages)
+                        }
+                    }
+                    atk = getUnit(actorSlot) ?: continue
+                    if (atk.isFainted) {
+                        log("${atk.name} fainted!", BattleEventTone.KO)
+                    } else if (spec.isSwitchPivot && getSide(actorSlot.side).healthyBenchForPosition(actorSlot.position, format).isNotEmpty()) {
+                        forcedSwitches.add(actorSlot)
+                        log("${atk.name} pivoted out after ${move.displayName}!", BattleEventTone.STATUS)
+                    }
+                } else if (atk.isFainted) {
                     log("${atk.name} fainted!", BattleEventTone.KO)
-                } else if (spec.isSwitchPivot && getSide(actorSlot.side).healthyBenchForPosition(actorSlot.position, format).isNotEmpty()) {
-                    forcedSwitches.add(actorSlot)
-                    log("${atk.name} pivoted out after ${move.displayName}!", BattleEventTone.STATUS)
                 }
             }
         }
@@ -2149,5 +2161,90 @@ object BattleEngine {
         val slot = state.forcedSwitchSlots.firstOrNull { it.side == sideId }
             ?: if (sideId == BattleSideId.SIDE_A) BattleSlotId.A1 else BattleSlotId.B1
         return applyForcedSwitch(state, slot, newIndex)
+    }
+
+    /**
+     * Triggers opening lead switch-in abilities (Intimidate, weather/terrain setters) on Turn 1,
+     * ordered fastest-first so the slower setter's weather or terrain prevails (mainline rule).
+     */
+    fun applyOpeningLeads(state: BattleArenaState): BattleArenaState {
+        var sA = state.sideA
+        var sB = state.sideB
+        var field = state.field
+        var evId = state.nextEventId
+        val evs = mutableListOf<BattleNarrativeEvent>()
+        val format = state.format
+
+        fun log(text: String, tone: BattleEventTone) {
+            evs.add(0, BattleNarrativeEvent(evId++, field.turnNumber, text, tone))
+        }
+        fun getSide(id: BattleSideId) = if (id == BattleSideId.SIDE_A) sA else sB
+        fun setSide(side: BattleSideState) { if (side.id == BattleSideId.SIDE_A) sA = side else sB = side }
+        fun getUnit(slot: BattleSlotId) = getSide(slot.side).unitFor(slot.position)
+        fun setUnit(slot: BattleSlotId, unit: BattleUnit) {
+            val side = getSide(slot.side)
+            if (side.trainers.isNotEmpty()) {
+                val tIdx = side.trainerOwnerIndex(slot.position)
+                val trainer = side.trainers.getOrNull(tIdx) ?: return
+                val localPos = side.localSlotOffset(slot.position)
+                val idx = trainer.activeIndexFor(localPos) ?: return
+                if (idx !in trainer.roster.indices) return
+                val list = trainer.roster.toMutableList()
+                list[idx] = unit
+                setSide(side.withUpdatedTrainer(tIdx, trainer.copy(roster = list)))
+            } else {
+                val idx = side.activeIndexFor(slot.position) ?: return
+                if (idx !in side.roster.indices) return
+                val list = side.roster.toMutableList()
+                list[idx] = unit
+                setSide(side.copy(roster = list))
+            }
+        }
+
+        val order = state.activeSlots().mapNotNull { slot ->
+            val u = getUnit(slot) ?: return@mapNotNull null
+            if (u.isFainted) return@mapNotNull null
+            slot to u.stats.spe
+        }.sortedByDescending { it.second }.map { it.first }
+
+        for (slot in order) {
+            val u = getUnit(slot) ?: continue
+            if (u.isFainted) continue
+            when (BattleEffectsRegistry.normalizeAbility(u.ability)) {
+                "intimidate" -> {
+                    val foes = BattleSlotId.forSide(
+                        if (slot.side == BattleSideId.SIDE_A) BattleSideId.SIDE_B else BattleSideId.SIDE_A,
+                        format
+                    )
+                    foes.forEach { foeSlot ->
+                        val foe = getUnit(foeSlot) ?: return@forEach
+                        if (!foe.isFainted) {
+                            if (BattleEffectsRegistry.hasInnerFocus(foe.ability)) {
+                                log("${foe.name}'s Inner Focus blocked Intimidate!", BattleEventTone.ABILITY)
+                            } else {
+                                val (dropped, delta) = foe.withStageDelta(BattleStatKind.ATK, -1)
+                                setUnit(foeSlot, dropped)
+                                if (delta < 0) log("${u.name}'s Intimidate lowered ${foe.name}'s Attack!", BattleEventTone.ABILITY)
+                            }
+                        }
+                    }
+                }
+                "drought" -> { field = field.copy(weather = Weather.SUN, weatherTurnsLeft = 5); log("${u.name}'s Drought made the sunlight harsh!", BattleEventTone.ABILITY) }
+                "drizzle" -> { field = field.copy(weather = Weather.RAIN, weatherTurnsLeft = 5); log("${u.name}'s Drizzle made it rain!", BattleEventTone.ABILITY) }
+                "sand-stream" -> { field = field.copy(weather = Weather.SAND, weatherTurnsLeft = 5); log("${u.name}'s Sand Stream kicked up a sandstorm!", BattleEventTone.ABILITY) }
+                "snow-warning" -> { field = field.copy(weather = Weather.SNOW, weatherTurnsLeft = 5); log("${u.name}'s Snow Warning started a snowstorm!", BattleEventTone.ABILITY) }
+                "electric-surge" -> { field = field.copy(terrain = Terrain.ELECTRIC, terrainTurnsLeft = 5); log("${u.name}'s Electric Surge electrified the field!", BattleEventTone.ABILITY) }
+                "grassy-surge" -> { field = field.copy(terrain = Terrain.GRASSY, terrainTurnsLeft = 5); log("${u.name}'s Grassy Surge grew lush grass!", BattleEventTone.ABILITY) }
+                "psychic-surge" -> { field = field.copy(terrain = Terrain.PSYCHIC, terrainTurnsLeft = 5); log("${u.name}'s Psychic Surge made the field eerie!", BattleEventTone.ABILITY) }
+                "misty-surge" -> { field = field.copy(terrain = Terrain.MISTY, terrainTurnsLeft = 5); log("${u.name}'s Misty Surge shrouded the field!", BattleEventTone.ABILITY) }
+            }
+        }
+        return if (evs.isEmpty()) state else state.copy(
+            sideA = sA,
+            sideB = sB,
+            field = field,
+            events = evs + state.events,
+            nextEventId = evId
+        )
     }
 }

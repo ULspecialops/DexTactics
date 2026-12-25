@@ -48,107 +48,94 @@ object DevicePerfDetector {
     fun resolveForDevice(context: Context, mode: PerfMode): ResolvedPerfProfile =
         PerformanceGovernor.resolve(mode, detect(context))
 
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     fun loadPerfMode(context: Context): PerfMode {
         val name = runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_PERF_MODE, PerfMode.AUTO.name)
+            prefs(context).getString(KEY_PERF_MODE, PerfMode.AUTO.name)
         }.getOrNull()
         return PerfMode.entries.firstOrNull { it.name == name } ?: PerfMode.AUTO
     }
 
     fun savePerfMode(context: Context, mode: PerfMode) {
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(KEY_PERF_MODE, mode.name).apply()
-        }
+        runCatching { prefs(context).edit().putString(KEY_PERF_MODE, mode.name).apply() }
     }
 
     fun loadArtStyle(context: Context): AtlasArtStyle {
         val name = runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_ART_STYLE, AtlasArtStyle.PIXEL_DS.name)
+            prefs(context).getString(KEY_ART_STYLE, AtlasArtStyle.PIXEL_DS.name)
         }.getOrNull()
         return AtlasArtStyle.entries.firstOrNull { it.name == name } ?: AtlasArtStyle.PIXEL_DS
     }
 
     fun saveArtStyle(context: Context, style: AtlasArtStyle) {
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(KEY_ART_STYLE, style.name).apply()
-        }
+        runCatching { prefs(context).edit().putString(KEY_ART_STYLE, style.name).apply() }
     }
 
     fun loadOverviewMode(context: Context): AtlasOverviewMode {
         val name = runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_OVERVIEW_MODE, AtlasOverviewMode.GLOBE.name)
+            prefs(context).getString(KEY_OVERVIEW_MODE, AtlasOverviewMode.GLOBE.name)
         }.getOrNull()
         return AtlasOverviewMode.entries.firstOrNull { it.name == name } ?: AtlasOverviewMode.GLOBE
     }
 
     fun saveOverviewMode(context: Context, mode: AtlasOverviewMode) {
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(KEY_OVERVIEW_MODE, mode.name).apply()
-        }
+        runCatching { prefs(context).edit().putString(KEY_OVERVIEW_MODE, mode.name).apply() }
     }
 
     fun isWorldPlanetMigrated(context: Context, worldId: String): Boolean = runCatching {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean("$KEY_PLANET_MIGRATED_PREFIX$worldId", false)
+        prefs(context).getBoolean("$KEY_PLANET_MIGRATED_PREFIX$worldId", false)
     }.getOrDefault(false)
 
     fun markWorldPlanetMigrated(context: Context, worldId: String) {
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putBoolean("$KEY_PLANET_MIGRATED_PREFIX$worldId", true).apply()
-        }
+        runCatching { prefs(context).edit().putBoolean("$KEY_PLANET_MIGRATED_PREFIX$worldId", true).apply() }
     }
 
     fun isSystemReducedMotion(context: Context): Boolean = runCatching {
         android.provider.Settings.Global.getFloat(
-            context.contentResolver,
+            context.applicationContext.contentResolver,
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
             1f
         ) == 0f
     }.getOrDefault(false)
 
     fun loadReducedMotion(context: Context): Boolean = runCatching {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.contains("reduced_motion")) prefs.getBoolean("reduced_motion", false)
+        val p = prefs(context)
+        if (p.contains("reduced_motion")) p.getBoolean("reduced_motion", false)
         else isSystemReducedMotion(context)
     }.getOrDefault(false)
 
     fun saveReducedMotion(context: Context, enabled: Boolean) {
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putBoolean("reduced_motion", enabled).apply()
-        }
+        runCatching { prefs(context).edit().putBoolean("reduced_motion", enabled).apply() }
     }
 
     /** Returns 0 for Auto (from PerfMode), or explicit diameter in {64, 96, 128, 160, 224}. */
     fun loadGlobeResolutionOverride(context: Context): Int = runCatching {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt("globe_resolution_override", 0)
+        prefs(context).getInt("globe_resolution_override", 0)
     }.getOrDefault(0)
 
     fun saveGlobeResolutionOverride(context: Context, px: Int) {
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putInt("globe_resolution_override", px).apply()
-        }
+        runCatching { prefs(context).edit().putInt("globe_resolution_override", px).apply() }
     }
 
     fun loadPlanetSettings(context: Context, worldId: String): com.example.domain.PlanetarySettings? = runCatching {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString("planet_settings_$worldId", null)
+        val raw = prefs(context).getString("planet_settings_$worldId", null)
         raw?.let { com.example.domain.PlanetarySettings.fromCompactJson(it) }
     }.getOrNull()
 
     fun savePlanetSettings(context: Context, worldId: String, settings: com.example.domain.PlanetarySettings) {
         runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString("planet_settings_$worldId", settings.toCompactJson()).apply()
+            prefs(context).edit().putString("planet_settings_$worldId", settings.toCompactJson()).apply()
+        }
+    }
+
+    fun deleteWorldKeys(context: Context, worldId: String) {
+        runCatching {
+            prefs(context).edit()
+                .remove("$KEY_PLANET_MIGRATED_PREFIX$worldId")
+                .remove("planet_settings_$worldId")
+                .apply()
         }
     }
 }

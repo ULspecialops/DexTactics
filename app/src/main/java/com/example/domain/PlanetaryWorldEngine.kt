@@ -825,7 +825,7 @@ object PlanetaryWorldEngine {
         // Multi-source Dijkstra with high cost across mountain ridges & arid belts so borders follow geography!
         val owner = HashMap<Int, Int>(cells.size)
         val dist = HashMap<Int, Float>(cells.size)
-        val pq = java.util.PriorityQueue<Pair<Int, Float>>(compareBy { it.second })
+        val pq = java.util.PriorityQueue<Pair<Int, Float>>(11, compareBy { it.second })
         seeds.forEachIndexed { idx, s ->
             owner[s] = idx
             dist[s] = 0f

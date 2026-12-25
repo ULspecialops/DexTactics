@@ -35,4 +35,27 @@ object AtlasTokensStore {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putLong("$KEY_PREFIX_SELECTED$regionId", teamId).apply()
     }
+
+    fun removeTeamFromAllRegions(context: Context, teamId: Long) = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        val all = prefs.all
+        for ((key, value) in all) {
+            if (key.startsWith(KEY_PREFIX_TOKENS) && value is String) {
+                val filtered = AtlasTeamTokenCodec.decode(value).filterNot { it.teamId == teamId }
+                editor.putString(key, AtlasTeamTokenCodec.encode(filtered))
+            } else if (key.startsWith(KEY_PREFIX_SELECTED) && value is Long && value == teamId) {
+                editor.remove(key)
+            }
+        }
+        editor.apply()
+    }
+
+    fun deleteRegionKeys(context: Context, regionId: String) = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove("$KEY_PREFIX_TOKENS$regionId")
+            .remove("$KEY_PREFIX_SELECTED$regionId")
+            .apply()
+    }
 }

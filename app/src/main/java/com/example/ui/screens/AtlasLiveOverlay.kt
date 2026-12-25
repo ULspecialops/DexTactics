@@ -503,13 +503,23 @@ internal fun RegionLiveOverlay(
 
         // 10. Multi-Team / Party Tokens (parked teams first, selected team on top with DS cursor brackets)
         if (teamTokens.isNotEmpty()) {
+            val groupedByTile = teamTokens.groupBy { it.tileX to it.tileY }
+            val slotInfo = HashMap<Long, Pair<Int, Int>>(teamTokens.size)
+            groupedByTile.values.forEach { group ->
+                group.forEachIndexed { idx, tok ->
+                    slotInfo[tok.teamId] = idx to group.size
+                }
+            }
             // Draw parked teams first so the actively controlled team always sits cleanly on top
             for (pass in 0..1) {
                 teamTokens.forEach { tok ->
                     val isSel = tok.teamId == selectedTeamId
                     if ((pass == 1) != isSel) return@forEach
-                    val ptx = imgLeft + (tok.tileX + 0.5f) * tileW
-                    val pty = imgTop + (tok.tileY + 0.5f) * tileH
+                    val (stackIdx, stackSize) = slotInfo[tok.teamId] ?: (0 to 1)
+                    val fanStep = if (stackSize > 1) 10f else 0f
+                    val fanOffset = (stackIdx - (stackSize - 1) * 0.5f) * fanStep
+                    val ptx = imgLeft + (tok.tileX + 0.5f) * tileW + fanOffset
+                    val pty = imgTop + (tok.tileY + 0.5f) * tileH - fanOffset * 0.5f
                     if (ptx < -80f || ptx > size.width + 80f || pty < -80f || pty > size.height + 80f) return@forEach
 
                     val baseR = if (isSel) 15f else 12.5f
@@ -526,16 +536,14 @@ internal fun RegionLiveOverlay(
                         )
                         val bHalf = pr + 7f
                         val bLen = 6f
-                        val corners = arrayOf(
-                            Triple(ptx - bHalf, pty - bHalf, 1f to 1f),
-                            Triple(ptx + bHalf, pty - bHalf, -1f to 1f),
-                            Triple(ptx - bHalf, pty + bHalf, 1f to -1f),
-                            Triple(ptx + bHalf, pty + bHalf, -1f to -1f)
-                        )
-                        for ((cx, cy, dirs) in corners) {
-                            drawLine(amberCol, Offset(cx, cy), Offset(cx + dirs.first * bLen, cy), strokeWidth = 2.6f)
-                            drawLine(amberCol, Offset(cx, cy), Offset(cx, cy + dirs.second * bLen), strokeWidth = 2.6f)
-                        }
+                        drawLine(amberCol, Offset(ptx - bHalf, pty - bHalf), Offset(ptx - bHalf + bLen, pty - bHalf), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx - bHalf, pty - bHalf), Offset(ptx - bHalf, pty - bHalf + bLen), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx + bHalf, pty - bHalf), Offset(ptx + bHalf - bLen, pty - bHalf), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx + bHalf, pty - bHalf), Offset(ptx + bHalf, pty - bHalf + bLen), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx - bHalf, pty + bHalf), Offset(ptx - bHalf + bLen, pty + bHalf), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx - bHalf, pty + bHalf), Offset(ptx - bHalf, pty + bHalf - bLen), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx + bHalf, pty + bHalf), Offset(ptx + bHalf - bLen, pty + bHalf), strokeWidth = 2.6f)
+                        drawLine(amberCol, Offset(ptx + bHalf, pty + bHalf), Offset(ptx + bHalf, pty + bHalf - bLen), strokeWidth = 2.6f)
                     }
 
                     // Crisp shadow + double-framed DS square badge
@@ -570,6 +578,18 @@ internal fun RegionLiveOverlay(
                         color = Color.White,
                         scratchPath = scratchPath
                     )
+
+                    // Stack badge on selected/top token when multiple teams share a tile
+                    if (stackSize > 1 && (isSel || stackIdx == stackSize - 1)) {
+                        val badgeLabel = "×$stackSize"
+                        val bx = ptx + badgeHalf + 1f
+                        val by = pty - badgeHalf - 1f
+                        drawRect(Color(0xFF0F172A), Offset(bx - 12f, by - 9f), Size(24f, 16f))
+                        drawRect(amberCol, Offset(bx - 12f, by - 9f), Size(24f, 16f), style = Stroke(1.5f))
+                        routeTextPaint.textSize = 11f
+                        routeTextPaint.color = android.graphics.Color.rgb(254, 243, 199)
+                        drawContext.canvas.nativeCanvas.drawText(badgeLabel, bx, by + 3f, routeTextPaint)
+                    }
 
                     // Compact DS label plate beneath token
                     val rawLabel = teamNamesById[tok.teamId] ?: "PARTY"

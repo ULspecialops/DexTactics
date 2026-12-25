@@ -144,6 +144,7 @@ import com.example.ui.components.TacticalHpBar
 import com.example.ui.components.TacticalPanelCard
 import com.example.ui.components.TacticalPillButton
 import com.example.ui.components.TypeBadge
+import com.example.ui.theme.DarkInk
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ScannerCyan
@@ -1221,25 +1222,25 @@ private fun LiveBattleArena(
             if (state.winner != null) {
                 val winLabel = if (state.winner == BattleSideId.SIDE_A) state.sideA.trainerLabel else state.sideB.trainerLabel
                 val winColor = if (state.winner == BattleSideId.SIDE_A) SideABlue else SideBRed
-                    BattleVictoryBanner(
-                        winnerLabel = winLabel,
-                        winnerColor = winColor,
-                        turnNumber = state.field.turnNumber,
-                        sideAKos = state.sideB.faintedCount,
-                        sideBKos = state.sideA.faintedCount,
-                        sideALabel = state.sideA.trainerLabel,
-                        sideBLabel = state.sideB.trainerLabel,
-                        onRematch = onRematch,
-                        onSaveReplay = onSaveReplay
+                BattleVictoryBanner(
+                    winnerLabel = winLabel,
+                    winnerColor = winColor,
+                    turnNumber = state.field.turnNumber,
+                    sideAKos = state.sideB.faintedCount,
+                    sideBKos = state.sideA.faintedCount,
+                    sideALabel = state.sideA.trainerLabel,
+                    sideBLabel = state.sideB.trainerLabel,
+                    onRematch = onRematch,
+                    onSaveReplay = onSaveReplay
+                )
+                if (lastBattleOutcome != null) {
+                    Spacer(Modifier.height(8.dp))
+                    com.example.ui.components.BattleSessionResultBar(
+                        outcome = lastBattleOutcome,
+                        recordedMessage = sessionResultRecorded,
+                        onRecordWildResult = onRecordWildResult
                     )
-                    if (lastBattleOutcome != null) {
-                        Spacer(Modifier.height(8.dp))
-                        com.example.ui.components.BattleSessionResultBar(
-                            outcome = lastBattleOutcome,
-                            recordedMessage = sessionResultRecorded,
-                            onRecordWildResult = onRecordWildResult
-                        )
-                    }
+                }
             } else if (state.forcedSwitchSlots.isNotEmpty()) {
                 // 3. Forced Switch Prompt
                 val forcedSlot = state.forcedSwitchSlots.first()
@@ -1424,7 +1425,7 @@ private fun LiveBattleArena(
                                                             field = state.field,
                                                             defenderSide = targetSide,
                                                             terastallizeNow = wantTera,
-                                                            isDoubles = isDoubles && move.isSpreadMove,
+                                                            isDoubles = isDoubles,
                                                             attackerSide = selectingSide
                                                         )
                                                     } else null
@@ -1467,10 +1468,11 @@ private fun LiveBattleArena(
                                                         if (blockReason != null) {
                                                             Text(blockReason, fontSize = 9.5.sp, color = SensorCrimson, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                         } else if (preview != null) {
+                                                            val curHp = targetUnit?.currentHp?.coerceAtLeast(1) ?: 1
                                                             val koTag = when {
-                                                                preview.minPercent >= 100.0 -> "OHKO"
-                                                                preview.maxPercent >= 100.0 -> "roll KO"
-                                                                preview.minPercent >= 50.0 -> "2HKO"
+                                                                preview.minDamage >= curHp -> "OHKO"
+                                                                preview.maxDamage >= curHp -> "roll KO"
+                                                                preview.minDamage * 2 >= curHp -> "2HKO"
                                                                 else -> null
                                                             }
                                                             Row(
@@ -1483,7 +1485,7 @@ private fun LiveBattleArena(
                                                                     fontFamily = JetBrainsMonoFontFamily,
                                                                     fontSize = 10.sp,
                                                                     fontWeight = FontWeight.Bold,
-                                                                    color = if (isPicked) Color.White else when {
+                                                                    color = if (isPicked) pickedInk else when {
                                                                         preview.typeEffectiveness >= 2.0 -> TacticalEmerald
                                                                         preview.typeEffectiveness <= 0.5 -> SensorCrimson
                                                                         else -> SlateMuted
@@ -1494,7 +1496,7 @@ private fun LiveBattleArena(
                                                                         modifier = Modifier
                                                                             .clip(RoundedCornerShape(4.dp))
                                                                             .background(
-                                                                                if (isPicked) Color.White.copy(alpha = 0.25f)
+                                                                                if (isPicked) pickedInk.copy(alpha = 0.22f)
                                                                                 else if (koTag == "OHKO") SensorCrimson
                                                                                 else TacticalAmber
                                                                             )
@@ -1505,13 +1507,13 @@ private fun LiveBattleArena(
                                                                             fontFamily = JetBrainsMonoFontFamily,
                                                                             fontSize = 8.5.sp,
                                                                             fontWeight = FontWeight.Bold,
-                                                                            color = Color.White
+                                                                            color = if (isPicked) pickedInk else DarkInk
                                                                         )
                                                                     }
                                                                 }
                                                             }
                                                         } else if (move.supportNote.isNotBlank()) {
-                                                            Text(move.supportNote, fontSize = 9.sp, color = if (isPicked) Color.White.copy(alpha = 0.85f) else SlateMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            Text(move.supportNote, fontSize = 9.sp, color = if (isPicked) pickedInk.copy(alpha = 0.85f) else SlateMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                         }
                                                     }
                                                 }

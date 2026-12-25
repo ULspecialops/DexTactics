@@ -594,4 +594,101 @@ class AuditRegressionTest {
         assertEquals(com.example.domain.AtlasTokenSymbol.entries.size, visited.size)
         assertEquals(com.example.domain.AtlasTokenSymbol.STAR, sym)
     }
+
+    @Test
+    fun sheerForceSuppressesSecondaryAndLifeOrbAndOpeningLeadsOrderBySpeed() {
+        val atk = BattleUnit(
+            pokemonId = 34, name = "Nidoking", types = listOf(PokeType.POISON, PokeType.GROUND),
+            level = 50, nature = Nature.TIMID, ability = "sheer-force",
+            baseStats = StatsBlock(81, 102, 77, 85, 75, 85),
+            ivs = StatsBlock.MAX_IVS, evs = StatsBlock.ZERO_EVS,
+            moves = listOf(
+                BattleMoveSlot(
+                    "sludge-bomb", "Sludge Bomb", PokeType.POISON, MoveCategory.SPECIAL, 90, 100, 10, 10,
+                    ailment = MajorStatus.POISON, ailmentChancePct = 100
+                )
+            ),
+            heldItem = HeldItem.LIFE_ORB,
+            currentHp = 156
+        )
+        val def = atk.copy(
+            pokemonId = 143, name = "Snorlax", types = listOf(PokeType.NORMAL),
+            ability = "thick-fat", heldItem = HeldItem.NONE,
+            baseStats = StatsBlock(160, 110, 65, 65, 110, 30), currentHp = 235
+        )
+        val state = BattleArenaState(
+            format = BattleFormat.SINGLES,
+            sideA = BattleSideState(BattleSideId.SIDE_A, "A", listOf(atk)),
+            sideB = BattleSideState(BattleSideId.SIDE_B, "B", listOf(def))
+        )
+        val after = BattleEngine.resolveTurn(
+            state,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(0), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        // Sheer Force + Life Orb must suppress BOTH 100% secondary poison AND Life Orb recoil
+        assertEquals(MajorStatus.NONE, after.unitAt(BattleSlotId.B1)!!.status)
+        assertEquals(156, after.unitAt(BattleSlotId.A1)!!.currentHp)
+
+        // Opening leads: faster Drought runs first, slower Drizzle overwrites → RAIN wins!
+        val fastSun = atk.copy(
+            pokemonId = 38, name = "Ninetales", ability = "drought",
+            baseStats = StatsBlock(73, 76, 75, 81, 100, 100), currentHp = 148
+        )
+        val slowRain = atk.copy(
+            pokemonId = 279, name = "Pelipper", ability = "drizzle",
+            baseStats = StatsBlock(60, 50, 100, 95, 70, 65), currentHp = 135
+        )
+        val leadState = BattleEngine.applyOpeningLeads(
+            BattleArenaState(
+                format = BattleFormat.SINGLES,
+                sideA = BattleSideState(BattleSideId.SIDE_A, "A", listOf(fastSun)),
+                sideB = BattleSideState(BattleSideId.SIDE_B, "B", listOf(slowRain))
+            )
+        )
+        assertEquals(Weather.RAIN, leadState.field.weather)
+    }
+
+    @Test
+    fun substituteHitStillTriggersSelfStatDropsAndPivot() {
+        val atk = BattleUnit(
+            pokemonId = 392, name = "Infernape", types = listOf(PokeType.FIRE, PokeType.FIGHTING),
+            level = 50, nature = Nature.JOLLY, ability = "blaze",
+            baseStats = StatsBlock(76, 104, 71, 104, 71, 108),
+            ivs = StatsBlock.MAX_IVS, evs = StatsBlock.ZERO_EVS,
+            moves = listOf(
+                BattleMoveSlot(
+                    "close-combat", "Close Combat", PokeType.FIGHTING, MoveCategory.PHYSICAL, 120, 100, 5, 5,
+                    statChanges = listOf(
+                        com.example.domain.StatStageChange(com.example.domain.BattleStatKind.DEF, -1, targetSelf = true, chancePct = 100),
+                        com.example.domain.StatStageChange(com.example.domain.BattleStatKind.SPD, -1, targetSelf = true, chancePct = 100)
+                    )
+                ),
+                BattleMoveSlot("u-turn", "U-turn", PokeType.BUG, MoveCategory.PHYSICAL, 70, 100, 20, 20)
+            ),
+            currentHp = 151
+        )
+        val bench = atk.copy(pokemonId = 25, name = "Pikachu", currentHp = 110)
+        val subFoe = atk.copy(
+            pokemonId = 143, name = "Snorlax", types = listOf(PokeType.NORMAL),
+            baseStats = StatsBlock(160, 110, 120, 65, 110, 30),
+            currentHp = 235, substituteHp = 200
+        )
+        val ccState = BattleArenaState(
+            format = BattleFormat.SINGLES,
+            sideA = BattleSideState(BattleSideId.SIDE_A, "A", listOf(atk, bench)),
+            sideB = BattleSideState(BattleSideId.SIDE_B, "B", listOf(subFoe))
+        )
+        val ccAfter = BattleEngine.resolveTurn(
+            ccState,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(0), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        assertEquals(-1, ccAfter.unitAt(BattleSlotId.A1)!!.stageDef)
+        assertEquals(-1, ccAfter.unitAt(BattleSlotId.A1)!!.stageSpd)
+
+        val uturnAfter = BattleEngine.resolveTurn(
+            ccState,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(1), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        assertTrue(uturnAfter.forcedSwitchSlots.contains(BattleSlotId.A1))
+    }
 }

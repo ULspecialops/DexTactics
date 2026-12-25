@@ -1415,7 +1415,9 @@ private fun RegionMapExplorer(
     var visibleChunkCoords by remember(region.id) { mutableStateOf<List<ChunkCoord>>(emptyList()) }
     val inFlightChunkKeys = remember(region.id, region.seed, activeLayer, darkTheme) { HashSet<String>() }
     val liveActorPhase = remember(region.id) { mutableFloatStateOf(0f) }
-    var activeSeason by remember(region.id) { mutableStateOf(com.example.domain.WorldSeason.forDay(clock.dayCount)) }
+    var activeSeason by remember(region.id, clock.dayCount) {
+        mutableStateOf(com.example.domain.WorldSeason.forDay(clock.dayCount))
+    }
 
     val foamEnabled = artStyle == AtlasArtStyle.PIXEL_DS && perfProfile.enableFoamFrames && perfProfile.enableLiveLoop
     var foamFrame by remember(region.id) { mutableIntStateOf(0) }
@@ -1525,6 +1527,12 @@ private fun RegionMapExplorer(
             (selectedTeamToken?.tileY ?: region.partyY).coerceIn(0, (region.height - 1).coerceAtLeast(0))
         )
     }
+    // Keep partyX/partyY aligned if selectedTeamId falls back after a team is deleted
+    LaunchedEffect(region.id, selectedTeamToken?.teamId) {
+        val tok = selectedTeamToken ?: return@LaunchedEffect
+        partyX = tok.tileX.coerceIn(0, (region.width - 1).coerceAtLeast(0))
+        partyY = tok.tileY.coerceIn(0, (region.height - 1).coerceAtLeast(0))
+    }
     var fogRevision by remember(region.id) { mutableIntStateOf(0) }
     val workingRegion = remember(region, localFog, partyX, partyY) {
         region.copy(fogOfWar = localFog, partyX = partyX, partyY = partyY)
@@ -1581,12 +1589,12 @@ private fun RegionMapExplorer(
     var showLayerMenu by remember { mutableStateOf(false) }
     var showQuestBoard by remember { mutableStateOf(false) }
     var showPerfDialog by remember { mutableStateOf(false) }
-    var toolMode by remember { mutableStateOf(AtlasToolMode.INSPECT) }
-    var fogRevealMode by remember { mutableStateOf(true) }
-    var fogBrushRadius by remember { mutableIntStateOf(2) }
-    var showDirectory by remember { mutableStateOf(false) }
-    var showClockDialog by remember { mutableStateOf(false) }
-    var showSpeciesFinder by remember { mutableStateOf(false) }
+    var toolMode by remember(region.id) { mutableStateOf(AtlasToolMode.INSPECT) }
+    var fogRevealMode by remember(region.id) { mutableStateOf(true) }
+    var fogBrushRadius by remember(region.id) { mutableIntStateOf(2) }
+    var showDirectory by remember(region.id) { mutableStateOf(false) }
+    var showClockDialog by remember(region.id) { mutableStateOf(false) }
+    var showSpeciesFinder by remember(region.id) { mutableStateOf(false) }
     var finderPokemon by remember(region.id) { mutableStateOf<PokemonSummary?>(null) }
     val finderHit = remember(finderPokemon, region.id, regionPins, ecologyMap, activeRoamersForAlerts) {
         finderPokemon?.let { p ->
@@ -1600,26 +1608,26 @@ private fun RegionMapExplorer(
     var rulerPoints by remember(region.id) { mutableStateOf<List<RulerPoint>>(emptyList()) }
     val rulerSummary = remember(workingRegion, rulerPoints) { RulerMetrics.measure(workingRegion, rulerPoints) }
 
-    // Dialog states
-    var inspectedTile by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var inspectedLayerTile by remember { mutableStateOf<Triple<AtlasMapLayer, Int, Int>?>(null) }
-    var pendingFocusTile by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var lastRoll by remember { mutableStateOf<RolledEncounter?>(null) }
-    var rollCounter by remember { mutableLongStateOf(1L) }
-    var dossierPin by remember { mutableStateOf<TtrpgPin?>(null) }
-    var editingPin by remember { mutableStateOf<Pair<TtrpgPin, Boolean>?>(null) }
-    var activeDungeon by remember { mutableStateOf<GeneratedDungeon?>(null) }
-    var activeTownPin by remember { mutableStateOf<TtrpgPin?>(null) }
-    var showChronicle by remember { mutableStateOf(false) }
-    var showPainter by remember { mutableStateOf(false) }
-    var paintTool by remember { mutableStateOf(com.example.domain.MapPaintTool.RAISE_LAND) }
-    var paintBiome by remember { mutableStateOf(TtrpgBiome.GRASSLAND) }
-    var paintRadius by remember { mutableIntStateOf(1) }
+    // Dialog states (region-scoped so sailing/jumping clears old region modals)
+    var inspectedTile by remember(region.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var inspectedLayerTile by remember(region.id) { mutableStateOf<Triple<AtlasMapLayer, Int, Int>?>(null) }
+    var pendingFocusTile by remember(region.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastRoll by remember(region.id) { mutableStateOf<RolledEncounter?>(null) }
+    var rollCounter by remember(region.id) { mutableLongStateOf(1L) }
+    var dossierPin by remember(region.id) { mutableStateOf<TtrpgPin?>(null) }
+    var editingPin by remember(region.id) { mutableStateOf<Pair<TtrpgPin, Boolean>?>(null) }
+    var activeDungeon by remember(region.id) { mutableStateOf<GeneratedDungeon?>(null) }
+    var activeTownPin by remember(region.id) { mutableStateOf<TtrpgPin?>(null) }
+    var showChronicle by remember(region.id) { mutableStateOf(false) }
+    var showPainter by remember(region.id) { mutableStateOf(false) }
+    var paintTool by remember(region.id) { mutableStateOf(com.example.domain.MapPaintTool.RAISE_LAND) }
+    var paintBiome by remember(region.id) { mutableStateOf(TtrpgBiome.GRASSLAND) }
+    var paintRadius by remember(region.id) { mutableIntStateOf(1) }
     var paintRevision by remember(region.id) { mutableIntStateOf(painterOverride?.revision ?: 0) }
     val painterSession = remember(region.id) {
         com.example.domain.MapPainterSession(region.width, region.height)
     }
-    var inspectedActor by remember { mutableStateOf<LivingActorInspection?>(null) }
+    var inspectedActor by remember(region.id) { mutableStateOf<LivingActorInspection?>(null) }
 
     LaunchedEffect(painterOverride?.regionId, painterOverride?.revision) {
         if (painterOverride != null) {
@@ -1726,6 +1734,18 @@ private fun RegionMapExplorer(
         AtlasTokensStore.saveTokens(context, region.id, nextTokens)
         val label = teamNamesById[cur.teamId] ?: "PARTY"
         onShowMessage("$label symbol: ${nextSym.displayName} ${nextSym.glyph}")
+    }
+
+    fun cycleSelectedTokenColor() {
+        val cur = teamTokens.firstOrNull { it.teamId == selectedTeamId } ?: return
+        val palette = AtlasTeamTokenCodec.PALETTE_ARGB
+        val curIdx = palette.indexOf(cur.colorArgb).let { if (it < 0) 0 else it }
+        val nextColor = palette[(curIdx + 1) % palette.size]
+        val nextTokens = teamTokens.map { tok ->
+            if (tok.teamId == selectedTeamId) tok.copy(colorArgb = nextColor) else tok
+        }
+        teamTokens = nextTokens
+        AtlasTokensStore.saveTokens(context, region.id, nextTokens)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -2700,7 +2720,8 @@ private fun RegionMapExplorer(
         }
 
         // DS-styled Team Token Roster Strip (select which squad to control; parked teams stay on map)
-        if (manualControlEnabled && teamTokens.isNotEmpty()) {
+        if ((manualControlEnabled || teamTokens.size > 1) && teamTokens.isNotEmpty()) {
+            val iconPath = remember { Path() }
             Surface(
                 color = TacticalSurface,
                 modifier = Modifier.fillMaxWidth()
@@ -2766,7 +2787,8 @@ private fun RegionMapExplorer(
                                                 symbol = tok.symbol,
                                                 center = Offset(size.width * 0.5f, size.height * 0.5f),
                                                 radius = size.minDimension * 0.28f,
-                                                color = Color.White
+                                                color = Color.White,
+                                                scratchPath = iconPath
                                             )
                                         }
                                         Column(verticalArrangement = Arrangement.Center) {
@@ -2792,9 +2814,39 @@ private fun RegionMapExplorer(
                                 }
                             }
                         }
-                        // Pinned DS symbol-cycler button for the active team token
+                        // Pinned DS color & symbol cyclers for the active team token
                         selectedTeamToken?.let { activeTok ->
                             val symTint = TacticalAmber
+                            Surface(
+                                shape = RoundedCornerShape(3.dp),
+                                color = TacticalPanel,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, TacticalBorder),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .clickable { cycleSelectedTokenColor() }
+                                    .testTag("atlas_cycle_color_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.height(44.dp).padding(horizontal = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .background(Color(activeTok.colorArgb), RoundedCornerShape(2.dp))
+                                            .border(1.dp, Color(0xFFF8FAFC), RoundedCornerShape(2.dp))
+                                    )
+                                    Text(
+                                        "CLR",
+                                        fontFamily = IbmPlexMonoFontFamily,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IceWhite,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(3.dp),
                                 color = TacticalPanel,
@@ -2805,22 +2857,23 @@ private fun RegionMapExplorer(
                                     .testTag("atlas_cycle_symbol_btn")
                             ) {
                                 Row(
-                                    modifier = Modifier.height(44.dp).padding(horizontal = 8.dp),
+                                    modifier = Modifier.height(44.dp).padding(horizontal = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Canvas(modifier = Modifier.size(16.dp)) {
+                                    Canvas(modifier = Modifier.size(15.dp)) {
                                         drawAtlasTokenSymbol(
                                             symbol = activeTok.symbol,
                                             center = Offset(size.width * 0.5f, size.height * 0.5f),
                                             radius = size.minDimension * 0.44f,
-                                            color = symTint
+                                            color = symTint,
+                                            scratchPath = iconPath
                                         )
                                     }
                                     Text(
                                         "SYM",
                                         fontFamily = IbmPlexMonoFontFamily,
-                                        fontSize = 10.sp,
+                                        fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = IceWhite,
                                         maxLines = 1
@@ -3046,9 +3099,9 @@ private fun RegionMapExplorer(
             shinyMode = shinyMode,
             weather = effectiveWeather,
             onBoardFerry = { dx, dy ->
-                movePartyAndReveal(dx, dy, revealRadius = 4)
+                moveSelectedToken(dx, dy, revealRadius = 4)
                 pendingFocusTile = dx to dy
-                onShowMessage("Ferry docked! Party arrived at port.")
+                onShowMessage("Ferry docked! ${teamNamesById[selectedTeamId] ?: "Party"} arrived at port.")
             },
             onSendToArena = onSendEncounterToArena,
             onOpenDossier = onOpenPokemonDossier,
@@ -3198,9 +3251,9 @@ private fun RegionMapExplorer(
                 dossier = resolvedDossier,
                 shinyMode = shinyMode,
                 onMovePartyHere = {
-                    movePartyAndReveal(pin.tileX, pin.tileY, revealRadius = 4)
+                    moveSelectedToken(pin.tileX, pin.tileY, revealRadius = 4)
                     dossierPin = null
-                    onShowMessage("Party moved to ${pin.title}")
+                    onShowMessage("${teamNamesById[selectedTeamId] ?: "Party"} moved to ${pin.title}")
                 },
                 onChallengeLeader = { title, team ->
                     dossierPin = null

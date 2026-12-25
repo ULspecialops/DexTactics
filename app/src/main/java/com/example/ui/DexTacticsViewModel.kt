@@ -815,6 +815,7 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
     fun deleteTeam(teamId: Long) {
         viewModelScope.launch {
             repository.deleteTeam(teamId)
+            com.example.data.AtlasTokensStore.removeTeamFromAllRegions(getApplication(), teamId)
             if (_subScreen.value is SubScreen.TeamDetail) _subScreen.value = SubScreen.None
             _snackbarMessage.value = "Squad deleted"
         }
@@ -1533,22 +1534,24 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                 BattleFormat.TWO_VS_ONE -> "2v1 Team battle started! ${nextSideA.trainerLabelFor(0)} & ${nextSideA.trainerLabelFor(1)} vs ${nextSideB.trainerLabelFor(0)}."
                 BattleFormat.MULTI_2V2 -> "2v2 Multi Battle started! ${nextSideA.trainerLabelFor(0)} & ${nextSideA.trainerLabelFor(1)} vs ${nextSideB.trainerLabelFor(0)} & ${nextSideB.trainerLabelFor(1)}."
             }
-            BattleArenaState(
-                format = fmt,
-                sideA = nextSideA,
-                sideB = nextSideB,
-                field = BattleFieldState(),
-                isBattleActive = true,
-                selectingSlot = BattleSlotId.A1,
-                events = listOf(BattleNarrativeEvent(1L, 1, startMsg, BattleEventTone.NEUTRAL)),
-                nextEventId = 2L,
-                canUndo = false,
-                rng = BattleRngState(seed = s.rng.seed),
-                twoVsOneBalance = s.twoVsOneBalance,
-                ruleset = s.ruleset,
-                aiDifficulty = s.aiDifficulty,
-                passAndPlay = s.passAndPlay,
-                animationSpeed = s.animationSpeed
+            BattleEngine.applyOpeningLeads(
+                BattleArenaState(
+                    format = fmt,
+                    sideA = nextSideA,
+                    sideB = nextSideB,
+                    field = BattleFieldState(),
+                    isBattleActive = true,
+                    selectingSlot = BattleSlotId.A1,
+                    events = listOf(BattleNarrativeEvent(1L, 1, startMsg, BattleEventTone.NEUTRAL)),
+                    nextEventId = 2L,
+                    canUndo = false,
+                    rng = BattleRngState(seed = s.rng.seed),
+                    twoVsOneBalance = s.twoVsOneBalance,
+                    ruleset = s.ruleset,
+                    aiDifficulty = s.aiDifficulty,
+                    passAndPlay = s.passAndPlay,
+                    animationSpeed = s.animationSpeed
+                )
             )
         }
     }
@@ -1915,7 +1918,12 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
 
     fun deleteTtrpgWorld(worldId: String) {
         viewModelScope.launch {
+            val worldSnapshot = ttrpgWorlds.value.firstOrNull { it.id == worldId }
             repository.deleteTtrpgWorld(worldId)
+            com.example.ui.map.DevicePerfDetector.deleteWorldKeys(getApplication(), worldId)
+            worldSnapshot?.regions?.forEach { reg ->
+                com.example.data.AtlasTokensStore.deleteRegionKeys(getApplication(), reg.id)
+            }
             if (_activeWorldId.value == worldId) {
                 _activeWorldId.value = null
                 _activeRegionId.value = null

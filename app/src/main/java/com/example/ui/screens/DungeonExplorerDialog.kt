@@ -90,7 +90,8 @@ fun DungeonExplorerDialog(
     wallet: com.example.domain.SessionWalletSnapshot = com.example.domain.SessionWalletSnapshot(),
     teams: List<com.example.domain.TeamWithMembers> = emptyList(),
     onUseBagMedicineOnTeam: ((itemKey: String, teamId: Long, memberId: Long) -> String)? = null,
-    onUseEscapeRope: (() -> Unit)? = null
+    onUseEscapeRope: (() -> Unit)? = null,
+    onConsumeFieldItem: (String) -> Boolean = { false }
 ) {
     var floorIdx by remember(dungeon.pinId) { mutableIntStateOf(initialProgress?.floorIndex ?: 0) }
     val floor = dungeon.floors[floorIdx.coerceIn(0, dungeon.floors.lastIndex)]
@@ -99,7 +100,9 @@ fun DungeonExplorerDialog(
     val fogByFloor = remember(dungeon.pinId) { mutableStateMapOf<Int, BooleanArray>() }
     val openedChests = remember(dungeon.pinId) {
         mutableStateMapOf<String, Boolean>().apply {
-            initialProgress?.openedChestsCsv?.split(',')?.filter { it.isNotBlank() }?.forEach { put(it, true) }
+            initialProgress?.openedChestsCsv?.split(',')
+                ?.filter { it.isNotBlank() && !it.startsWith("K:") }
+                ?.forEach { put(it, true) }
         }
     }
     val unlockedDoors = remember(dungeon.pinId) {
@@ -107,15 +110,29 @@ fun DungeonExplorerDialog(
             initialProgress?.unlockedDoorsCsv?.split(',')?.filter { it.isNotBlank() }?.forEach { put(it, true) }
         }
     }
-    val collectedKeys = remember(dungeon.pinId) { mutableStateMapOf<String, Boolean>() }
+    val collectedKeys = remember(dungeon.pinId) {
+        mutableStateMapOf<String, Boolean>().apply {
+            initialProgress?.openedChestsCsv?.split(',')
+                ?.filter { it.startsWith("K:") }
+                ?.forEach { put(it.removePrefix("K:"), true) }
+        }
+    }
     val activatedSwitches = remember(dungeon.pinId) {
         mutableStateMapOf<String, Boolean>().apply {
             initialProgress?.activatedSwitchesCsv?.split(',')?.filter { it.isNotBlank() }?.forEach { put(it, true) }
         }
     }
     var keysHeld by remember(dungeon.pinId) { mutableIntStateOf(initialProgress?.keysHeld ?: 0) }
-    var playerX by remember(floorIdx) { mutableIntStateOf(if (floorIdx == initialProgress?.floorIndex) initialProgress.playerX.coerceIn(0, floor.width - 1) else floor.entranceX) }
-    var playerY by remember(floorIdx) { mutableIntStateOf(if (floorIdx == initialProgress?.floorIndex) initialProgress.playerY.coerceIn(0, floor.height - 1) else floor.entranceY) }
+    var playerX by remember(dungeon.pinId) {
+        mutableIntStateOf(
+            if (initialProgress != null) initialProgress.playerX.coerceIn(0, floor.width - 1) else floor.entranceX
+        )
+    }
+    var playerY by remember(dungeon.pinId) {
+        mutableIntStateOf(
+            if (initialProgress != null) initialProgress.playerY.coerceIn(0, floor.height - 1) else floor.entranceY
+        )
+    }
     var revealAll by remember { mutableStateOf(gmView) }
     var showBagDrawer by remember { mutableStateOf(false) }
     var statusText by remember(floorIdx) {
@@ -123,6 +140,10 @@ fun DungeonExplorerDialog(
     }
 
     fun persistProgress() {
+        val mergedChestsAndKeys = buildList {
+            addAll(openedChests.keys)
+            collectedKeys.keys.forEach { add("K:$it") }
+        }.joinToString(",")
         onSaveProgress?.invoke(
             com.example.domain.DungeonProgressModel(
                 id = "${regionId}:${dungeon.pinId}",
@@ -133,7 +154,7 @@ fun DungeonExplorerDialog(
                 playerY = playerY,
                 keysHeld = keysHeld,
                 unlockedDoorsCsv = unlockedDoors.keys.joinToString(","),
-                openedChestsCsv = openedChests.keys.joinToString(","),
+                openedChestsCsv = mergedChestsAndKeys,
                 activatedSwitchesCsv = activatedSwitches.keys.joinToString(",")
             )
         )
@@ -536,14 +557,24 @@ fun DungeonExplorerDialog(
                                 DungeonTile.BOSS -> statusText = "Guardian ${floor.bossName} (Lv.${floor.bossLevel}) awaits! Tap Fight!"
                                 DungeonTile.TRAP -> statusText = "Floor Hazard triggered!"
                                 DungeonTile.SPRING -> statusText = "Crystal Rest Spring: Party recovers HP!"
+                                DungeonTile.SHRINE -> statusText = "Ancient Relic Altar hums with legendary energy."
+                                DungeonTile.CRUMBLE_FLOOR -> statusText = "Cracked tile shifts beneath your boots! Tread lightly."
                                 else -> statusText = "${nextTile.label} ($nx, $ny)"
                             }
                             persistProgress()
                         },
                         onAction = {
                             val curTile = floor.tileAt(playerX, playerY)
+                            val nearBoss = curTile == DungeonTile.BOSS || (
+                                (-1..1).any { dy ->
+                                    (-1..1).any { dx ->
+                                        floor.inBounds(playerX + dx, playerY + dy) &&
+                                            floor.tileAt(playerX + dx, playerY + dy) == DungeonTile.BOSS
+                                    }
+                                }
+                            )
                             when {
-                                curTile == DungeonTile.BOSS || (floorIdx == dungeon.floors.lastIndex && bossVisible) -> {
+                                nearBoss && floorIdx == dungeon.floors.lastIndex && bossVisible -> {
                                     onChallengeBoss(
                                         "${floor.bossName} (Boss)",
                                         listOf(LeaderPokemonSlot(floor.bossSpeciesId, floor.bossName, floor.bossLevel, role = "Ace"))
@@ -660,8 +691,14 @@ fun DungeonExplorerDialog(
                     showBagDrawer = false
                     onUseEscapeRope()
                 } else {
-                    statusText = "Used $itemName in ${floor.label}."
-                    onShowMessage("Used $itemName!")
+                    val key = com.example.domain.SessionWalletSnapshot.itemKey(itemName)
+                    if (onConsumeFieldItem(key)) {
+                        statusText = "Used $itemName in ${floor.label}."
+                        onShowMessage("Used $itemName!")
+                    } else {
+                        statusText = "No $itemName remaining in bag."
+                        onShowMessage("No $itemName left!")
+                    }
                 }
             },
             onDismiss = { showBagDrawer = false }

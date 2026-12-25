@@ -85,7 +85,8 @@ fun AtlasDistrictOverlays(
                 } else {
                     onShowMessage("No Escape Rope left in Bag.")
                 }
-            }
+            },
+            onConsumeFieldItem = onConsumeFieldItem
         )
     }
 
