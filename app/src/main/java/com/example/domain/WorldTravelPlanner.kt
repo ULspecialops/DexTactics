@@ -63,7 +63,7 @@ object WorldTravelPlanner {
         gScore[startIdx] = 0f
 
         data class Node(val idx: Int, val f: Float)
-        val open = PriorityQueue<Node>(compareBy { it.f })
+        val open = PriorityQueue<Node>(11, compareBy { it.f })
         open.add(Node(startIdx, heuristic(startX, startY, destX, destY)))
 
         while (open.isNotEmpty()) {
