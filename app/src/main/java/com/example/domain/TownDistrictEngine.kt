@@ -203,13 +203,20 @@ object TownDistrictEngine {
         worldSeed: Long,
         region: TtrpgRegion,
         badgesEarned: Int,
-        allPokemon: List<PokemonSummary>
+        allPokemon: List<PokemonSummary>,
+        arcStage: Int = 0
     ): RivalEncounterBlueprint {
-        val rng = Random(worldSeed xor (region.id.hashCode().toLong() * 53L) xor 0xB17A1L)
+        val stage = arcStage.coerceAtLeast(0)
+        val rng = Random(worldSeed xor (region.id.hashCode().toLong() * 53L) xor 0xB17A1L xor (stage.toLong() * 997L))
         val names = listOf("Kieran", "Sable", "Rowan", "Toby", "Vera", "Hollis")
         val rivalName = names[rng.nextInt(names.size)]
-        val lv = (region.minLevel + 4 + badgesEarned * 3).coerceIn(10, 92)
-        val size = if (lv >= 45) 4 else if (lv >= 24) 3 else 2
+        val lv = (region.minLevel + 4 + badgesEarned * 3 + stage * 4).coerceIn(10, 96)
+        val size = when {
+            stage >= 3 || lv >= 52 -> 5
+            stage >= 1 || lv >= 38 -> 4
+            lv >= 24 -> 3
+            else -> 2
+        }
         val pool = allPokemon.filter { it.bst in 320..560 }.ifEmpty {
             listOf(
                 PokemonSummary(133, "eevee", "Eevee", listOf(PokeType.NORMAL), bst = 325),
@@ -227,11 +234,16 @@ object TownDistrictEngine {
                 role = if (idx == picks.lastIndex) "Ace" else "Lead"
             )
         }
+        val quote = when {
+            stage >= 3 -> "One final clash—no holding back this time!"
+            stage >= 1 || badgesEarned >= 3 -> "You kept pace all this way—let's settle it right here!"
+            else -> "Just passed through the next route. Show me what you've got!"
+        }
         return RivalEncounterBlueprint(
             rivalName = rivalName,
-            title = "Rival $rivalName",
-            quote = if (badgesEarned >= 3) "You kept pace all this way—let's settle it right here!" else "Just passed through the next route. Show me what you've got!",
-            prizeDollars = (800 + lv * 40).coerceIn(900, 7500),
+            title = if (stage > 0) "Rival $rivalName (Act ${stage + 1})" else "Rival $rivalName",
+            quote = quote,
+            prizeDollars = (800 + lv * 40 + stage * 250).coerceIn(900, 9500),
             roster = roster
         )
     }

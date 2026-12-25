@@ -138,6 +138,7 @@ import com.example.domain.RoamingActor
 import com.example.domain.RolledEncounter
 import com.example.domain.RulerMetrics
 import com.example.domain.RulerPoint
+import com.example.domain.TimeOfDay
 import com.example.domain.TravelPlan
 import com.example.domain.TtrpgBiome
 import com.example.domain.TtrpgPin

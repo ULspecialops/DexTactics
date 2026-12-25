@@ -24,7 +24,10 @@ enum class DsSfxType {
     CAPTURE_CONFIRM,
     BALL_THROW,
     BALL_BREAK_FREE,
-    SEAL_UNLOCK
+    SEAL_UNLOCK,
+    LEVEL_UP_CHIME,
+    EVOLUTION_FANFARE,
+    DUNGEON_TRAP
 }
 
 /**
@@ -136,6 +139,26 @@ object DsChiptuneWaveform {
             Note(659.25, 65, 0, 0.30),
             Note(880.0, 110, 0, 0.32),
             Note(1318.5, 190, 0, 0.34)
+        )
+        DsSfxType.LEVEL_UP_CHIME -> listOf(
+            Note(523.25, 55, 0, 0.28),
+            Note(659.25, 55, 0, 0.28),
+            Note(783.99, 55, 0, 0.30),
+            Note(1046.5, 60, 0, 0.32),
+            Note(1318.5, 175, 0, 0.34)
+        )
+        DsSfxType.EVOLUTION_FANFARE -> listOf(
+            Note(392.0, 80, 2, 0.26),
+            Note(523.25, 80, 2, 0.28),
+            Note(659.25, 80, 0, 0.30),
+            Note(783.99, 95, 0, 0.32),
+            Note(1046.5, 120, 0, 0.34),
+            Note(1318.5, 240, 0, 0.36)
+        )
+        DsSfxType.DUNGEON_TRAP -> listOf(
+            Note(260.0, 38, 3, 0.38),
+            Note(195.0, 52, 1, 0.30),
+            Note(130.81, 105, 2, 0.32)
         )
     }
 

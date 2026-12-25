@@ -381,7 +381,7 @@ object RegionTerrainEnhancer {
         val gScore = FloatArray(total) { Float.POSITIVE_INFINITY }
         val cameFrom = IntArray(total) { -1 }
         val closed = BooleanArray(total)
-        val open = PriorityQueue<Long>(compareBy { it ushr 32 }) // packed (quantizedF shl 32) or idx
+        val open = PriorityQueue<Long>(11, compareBy { it ushr 32 }) // packed (quantizedF shl 32) or idx
 
         fun pack(f: Float, idx: Int): Long {
             val q = (f * 16f).toInt().coerceIn(0, 0x7FFFFFFF).toLong()

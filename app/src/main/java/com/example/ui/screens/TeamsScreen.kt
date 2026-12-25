@@ -99,6 +99,7 @@ import com.example.ui.components.TypeBadge
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ScannerCyan
+import com.example.ui.theme.ScannerCyanContainer
 import com.example.ui.theme.SensorCrimson
 import com.example.ui.theme.SlateMuted
 import com.example.ui.theme.TacticalAmber
