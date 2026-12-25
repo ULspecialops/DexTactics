@@ -138,7 +138,7 @@ internal fun BattleVictoryBanner(
                 Button(
                     onClick = onRematch,
                     shape = RoundedCornerShape(3.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = winnerColor, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = winnerColor, contentColor = com.example.ui.theme.DarkInk),
                     modifier = Modifier.weight(1f).height(48.dp).testTag("battle_rematch_btn")
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))

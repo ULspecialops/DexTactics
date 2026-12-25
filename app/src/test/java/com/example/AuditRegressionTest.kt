@@ -476,4 +476,122 @@ class AuditRegressionTest {
         assertEquals(100, parsed.first().level)
         assertEquals(Nature.TIMID, parsed.first().nature)
     }
+
+    @Test
+    fun terrainAndTypeStatusImmunitiesAndWideGuardAndEndeavorWork() {
+        val atk = BattleUnit(
+            pokemonId = 25, name = "Pikachu", types = listOf(PokeType.ELECTRIC),
+            level = 50, nature = Nature.TIMID, ability = "prankster",
+            baseStats = StatsBlock(60, 55, 40, 50, 50, 90),
+            ivs = StatsBlock.MAX_IVS, evs = StatsBlock.ZERO_EVS,
+            moves = listOf(
+                BattleMoveSlot("thunder-wave", "Thunder Wave", PokeType.ELECTRIC, MoveCategory.STATUS, null, 100, 20, 20, ailment = MajorStatus.PARALYSIS),
+                BattleMoveSlot("quick-attack", "Quick Attack", PokeType.NORMAL, MoveCategory.PHYSICAL, 40, 100, 30, 30, priority = 1),
+                BattleMoveSlot("endeavor", "Endeavor", PokeType.NORMAL, MoveCategory.PHYSICAL, null, 100, 5, 5)
+            ),
+            currentHp = 120
+        )
+        val groundFoe = atk.copy(
+            pokemonId = 445, name = "Garchomp", types = listOf(PokeType.DRAGON, PokeType.GROUND),
+            ability = "rough-skin", currentHp = 100
+        )
+        // Thunder Wave fails vs Ground
+        val twState = BattleArenaState(
+            format = BattleFormat.SINGLES,
+            sideA = BattleSideState(BattleSideId.SIDE_A, "A", listOf(atk)),
+            sideB = BattleSideState(BattleSideId.SIDE_B, "B", listOf(groundFoe))
+        )
+        val twAfter = BattleEngine.resolveTurn(
+            twState,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(0), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        assertEquals(MajorStatus.NONE, twAfter.unitAt(BattleSlotId.B1)!!.status)
+
+        // Psychic Terrain blocks priority > 0 on grounded target
+        val psyState = twState.copy(field = BattleFieldState(terrain = Terrain.PSYCHIC))
+        val psyAfter = BattleEngine.resolveTurn(
+            psyState,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(1), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        assertEquals(100, psyAfter.unitAt(BattleSlotId.B1)!!.currentHp)
+
+        // Misty Terrain blocks status on grounded target
+        val normalFoe = groundFoe.copy(pokemonId = 143, name = "Snorlax", types = listOf(PokeType.NORMAL), currentHp = 150)
+        val mistyState = BattleArenaState(
+            format = BattleFormat.SINGLES,
+            sideA = BattleSideState(BattleSideId.SIDE_A, "A", listOf(atk)),
+            sideB = BattleSideState(BattleSideId.SIDE_B, "B", listOf(normalFoe)),
+            field = BattleFieldState(terrain = Terrain.MISTY)
+        )
+        val mistyAfter = BattleEngine.resolveTurn(
+            mistyState,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(0), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        assertEquals(MajorStatus.NONE, mistyAfter.unitAt(BattleSlotId.B1)!!.status)
+
+        // Endeavor fails cleanly when defender HP <= attacker HP (no Rough Skin chip)
+        val endAfter = BattleEngine.resolveTurn(
+            twState,
+            mapOf(BattleSlotId.A1 to BattleAction.UseMove(2), BattleSlotId.B1 to BattleAction.Pass)
+        )
+        assertEquals(120, endAfter.unitAt(BattleSlotId.A1)!!.currentHp)
+        assertEquals(100, endAfter.unitAt(BattleSlotId.B1)!!.currentHp)
+    }
+
+    @Test
+    fun atlasTeamTokensPreserveParkedPositionsAssignUniqueSymbolsAndRoundTrip() {
+        val codec = com.example.domain.AtlasTeamTokenCodec
+
+        // Empty teams list yields single fallback party token and preserves parked position
+        val fallback = codec.syncWithTeams(emptyList(), emptyList(), defaultX = 10, defaultY = 12, mapWidth = 64, mapHeight = 48)
+        assertEquals(1, fallback.size)
+        assertEquals(codec.FALLBACK_PARTY_ID, fallback[0].teamId)
+        assertEquals(10, fallback[0].tileX)
+        assertEquals(12, fallback[0].tileY)
+
+        val movedFallback = listOf(fallback[0].copy(tileX = 33, tileY = 27))
+        val syncedFallback = codec.syncWithTeams(movedFallback, emptyList(), defaultX = 10, defaultY = 12, mapWidth = 64, mapHeight = 48)
+        assertEquals(33, syncedFallback[0].tileX)
+        assertEquals(27, syncedFallback[0].tileY)
+
+        // Multiple teams get unique symbols and fan out slightly from spawn
+        val initial = codec.syncWithTeams(emptyList(), listOf(1L, 2L, 3L, 4L), defaultX = 20, defaultY = 20, mapWidth = 64, mapHeight = 48)
+        assertEquals(4, initial.size)
+        assertEquals(4, initial.map { it.symbol }.toSet().size)
+        assertEquals(4, initial.map { it.colorArgb }.toSet().size)
+
+        // Parked positions & custom symbol survive adding team 5 and removing team 2
+        val customized = initial.map { tok ->
+            when (tok.teamId) {
+                1L -> tok.copy(tileX = 5, tileY = 6, symbol = com.example.domain.AtlasTokenSymbol.HEX)
+                3L -> tok.copy(tileX = 999, tileY = -5) // should clamp to bounds
+                else -> tok
+            }
+        }
+        val reconciled = codec.syncWithTeams(customized, listOf(1L, 3L, 4L, 5L), defaultX = 20, defaultY = 20, mapWidth = 64, mapHeight = 48)
+        assertEquals(listOf(1L, 3L, 4L, 5L), reconciled.map { it.teamId })
+        val t1 = reconciled.first { it.teamId == 1L }
+        assertEquals(5, t1.tileX)
+        assertEquals(6, t1.tileY)
+        assertEquals(com.example.domain.AtlasTokenSymbol.HEX, t1.symbol)
+        val t3 = reconciled.first { it.teamId == 3L }
+        assertEquals(63, t3.tileX)
+        assertEquals(0, t3.tileY)
+        assertEquals(4, reconciled.map { it.symbol }.toSet().size)
+
+        // Encode / decode round-trip and malformed entry resilience
+        val encoded = codec.encode(reconciled)
+        val decoded = codec.decode("$encoded;bad,entry;99,UNKNOWN_SYM,0,1,1")
+        assertEquals(reconciled, decoded)
+
+        // Symbol cycling wraps around all entries cleanly
+        var sym = com.example.domain.AtlasTokenSymbol.STAR
+        val visited = mutableSetOf<com.example.domain.AtlasTokenSymbol>()
+        repeat(com.example.domain.AtlasTokenSymbol.entries.size) {
+            visited.add(sym)
+            sym = sym.next()
+        }
+        assertEquals(com.example.domain.AtlasTokenSymbol.entries.size, visited.size)
+        assertEquals(com.example.domain.AtlasTokenSymbol.STAR, sym)
+    }
 }

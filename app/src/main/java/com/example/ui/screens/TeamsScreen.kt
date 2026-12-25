@@ -142,7 +142,7 @@ fun TeamsListScreen(
             FloatingActionButton(
                 onClick = { showCreateDialog = true },
                 containerColor = SensorCrimson,
-                contentColor = Color.White,
+                contentColor = com.example.ui.theme.DarkInk,
                 modifier = Modifier.testTag("teams_create_fab")
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.cd_add_team))

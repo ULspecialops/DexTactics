@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.domain.DungeonGenerator
@@ -239,7 +240,7 @@ fun DungeonExplorerDialog(
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(floorIdx, fogRevision, revealAll) {
+                            .pointerInput(floorIdx, fogRevision, revealAll, keysHeld) {
                                 detectTapGestures { tap ->
                                     val tx = ((tap.x - offsetX) / cell).toInt()
                                     val ty = ((tap.y - offsetY) / cell).toInt()
@@ -451,68 +452,195 @@ fun DungeonExplorerDialog(
                     }
                 }
 
-                // Status + Floor Actions + Boss Battle Button
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // Manual DS D-Pad + Status + Floor Actions + Boss Battle Button
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(shape = RoundedCornerShape(3.dp), color = TacticalPanel, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(statusText, style = MaterialTheme.typography.bodySmall, color = IceWhite)
-                            Text(
-                                "Legend: Green Entry · Yellow Key · Brown Door · Slate Boulder · Switch · Blue Spring · Crimson Boss",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateMuted
-                            )
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (floorIdx > 0) {
-                            OutlinedButton(
-                                onClick = { floorIdx-- },
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Up")
+                    com.example.ui.components.VirtualDpad(
+                        buttonSize = 40.dp,
+                        actionLabel = "A",
+                        actionHighlighted = floor.tileAt(playerX, playerY) in setOf(
+                            DungeonTile.STAIRS_DOWN, DungeonTile.STAIRS_UP, DungeonTile.BOSS,
+                            DungeonTile.CHEST, DungeonTile.KEY_PEDESTAL, DungeonTile.SWITCH
+                        ),
+                        onStep = { dx, dy ->
+                            val nx = playerX + dx
+                            val ny = playerY + dy
+                            if (!floor.inBounds(nx, ny)) return@VirtualDpad
+                            val nextTile = floor.tileAt(nx, ny)
+                            val doorKey = "${floorIdx}_${nx}_${ny}"
+                            val isLocked = nextTile == DungeonTile.LOCKED_DOOR && unlockedDoors[doorKey] != true
+                            if (!nextTile.walkable && !isLocked) {
+                                statusText = "Blocked by ${nextTile.label}."
+                                return@VirtualDpad
                             }
-                        }
-                        if (floorIdx < dungeon.floors.lastIndex) {
-                            OutlinedButton(
-                                onClick = { floorIdx++ },
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Descend")
+                            if (isLocked) {
+                                if (keysHeld > 0) {
+                                    keysHeld--
+                                    unlockedDoors[doorKey] = true
+                                    statusText = "Unlocked iron door with a Floor Key!"
+                                    onShowMessage("Door unlocked!")
+                                    persistProgress()
+                                } else {
+                                    statusText = "Locked Door! Find a gold Floor Key first."
+                                }
+                                return@VirtualDpad
                             }
-                        }
-                        if (floorIdx == dungeon.floors.lastIndex && bossVisible) {
-                            Button(
-                                onClick = {
+                            playerX = nx
+                            playerY = ny
+                            val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, nx, ny, radius = 4)
+                            fogByFloor[floorIdx] = nextFog
+                            fogRevision++
+                            when (nextTile) {
+                                DungeonTile.CHEST -> {
+                                    val cKey = "${floorIdx}_${nx}_${ny}"
+                                    if (openedChests[cKey] != true) {
+                                        openedChests[cKey] = true
+                                        val loot = floor.lootTable[floor.index(nx, ny)] ?: "Rare Item"
+                                        statusText = "Opened Supply Chest: Found $loot!"
+                                        onShowMessage("Looted $loot!")
+                                    } else statusText = "Empty chest."
+                                }
+                                DungeonTile.KEY_PEDESTAL -> {
+                                    val kKey = "${floorIdx}_${nx}_${ny}"
+                                    if (collectedKeys[kKey] != true) {
+                                        collectedKeys[kKey] = true
+                                        keysHeld++
+                                        statusText = "Picked up Floor Key! ($keysHeld held)"
+                                        onShowMessage("Found Floor Key!")
+                                    } else statusText = "Empty key pedestal."
+                                }
+                                DungeonTile.SWITCH -> {
+                                    val sKey = "${floorIdx}_${nx}_${ny}"
+                                    activatedSwitches[sKey] = !(activatedSwitches[sKey] ?: false)
+                                    statusText = if (activatedSwitches[sKey] == true) "Floor Switch pressed!" else "Floor Switch released."
+                                }
+                                DungeonTile.STAIRS_DOWN -> {
+                                    if (floorIdx < dungeon.floors.lastIndex) {
+                                        floorIdx++
+                                        playerX = dungeon.floors[floorIdx].entranceX
+                                        playerY = dungeon.floors[floorIdx].entranceY
+                                        statusText = "Descended to ${dungeon.floors[floorIdx].label}."
+                                    }
+                                }
+                                DungeonTile.STAIRS_UP -> {
+                                    if (floorIdx > 0) {
+                                        floorIdx--
+                                        playerX = dungeon.floors[floorIdx].exitX
+                                        playerY = dungeon.floors[floorIdx].exitY
+                                        statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
+                                    }
+                                }
+                                DungeonTile.BOSS -> statusText = "Guardian ${floor.bossName} (Lv.${floor.bossLevel}) awaits! Tap Fight!"
+                                DungeonTile.TRAP -> statusText = "Floor Hazard triggered!"
+                                DungeonTile.SPRING -> statusText = "Crystal Rest Spring: Party recovers HP!"
+                                else -> statusText = "${nextTile.label} ($nx, $ny)"
+                            }
+                            persistProgress()
+                        },
+                        onAction = {
+                            val curTile = floor.tileAt(playerX, playerY)
+                            when {
+                                curTile == DungeonTile.BOSS || (floorIdx == dungeon.floors.lastIndex && bossVisible) -> {
                                     onChallengeBoss(
                                         "${floor.bossName} (Boss)",
                                         listOf(LeaderPokemonSlot(floor.bossSpeciesId, floor.bossName, floor.bossLevel, role = "Ace"))
                                     )
-                                },
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("dungeon_boss_battle_btn"),
-                                colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = Color.White)
-                            ) {
-                                Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Fight ${floor.bossName}", fontWeight = FontWeight.Bold)
+                                }
+                                curTile == DungeonTile.STAIRS_DOWN && floorIdx < dungeon.floors.lastIndex -> {
+                                    floorIdx++
+                                    playerX = dungeon.floors[floorIdx].entranceX
+                                    playerY = dungeon.floors[floorIdx].entranceY
+                                    statusText = "Descended to ${dungeon.floors[floorIdx].label}."
+                                    persistProgress()
+                                }
+                                curTile == DungeonTile.STAIRS_UP && floorIdx > 0 -> {
+                                    floorIdx--
+                                    playerX = dungeon.floors[floorIdx].exitX
+                                    playerY = dungeon.floors[floorIdx].exitY
+                                    statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
+                                    persistProgress()
+                                }
+                                else -> statusText = "At ($playerX, $playerY) · ${curTile.label}"
                             }
-                        } else {
-                            Button(
-                                onClick = {
-                                    fogByFloor[floorIdx] = BooleanArray(floor.width * floor.height) { true }
-                                    fogRevision++
-                                },
-                                modifier = Modifier.weight(1f).height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ScannerCyan, contentColor = DarkInk)
-                            ) {
-                                Text("Reveal Floor", fontWeight = FontWeight.Bold)
+                        }
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(shape = RoundedCornerShape(3.dp), color = TacticalPanel, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(statusText, style = MaterialTheme.typography.bodySmall, color = IceWhite, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(
+                                    "Hold D-Pad to walk · Keys: $keysHeld · ($playerX,$playerY)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateMuted,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (floorIdx > 0) {
+                                OutlinedButton(
+                                    onClick = {
+                                        floorIdx--
+                                        playerX = dungeon.floors[floorIdx].exitX
+                                        playerY = dungeon.floors[floorIdx].exitY
+                                        persistProgress()
+                                    },
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("Up", fontSize = 11.sp)
+                                }
+                            }
+                            if (floorIdx < dungeon.floors.lastIndex) {
+                                OutlinedButton(
+                                    onClick = {
+                                        floorIdx++
+                                        playerX = dungeon.floors[floorIdx].entranceX
+                                        playerY = dungeon.floors[floorIdx].entranceY
+                                        persistProgress()
+                                    },
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("Down", fontSize = 11.sp)
+                                }
+                            }
+                            if (floorIdx == dungeon.floors.lastIndex && bossVisible) {
+                                Button(
+                                    onClick = {
+                                        onChallengeBoss(
+                                            "${floor.bossName} (Boss)",
+                                            listOf(LeaderPokemonSlot(floor.bossSpeciesId, floor.bossName, floor.bossLevel, role = "Ace"))
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f).height(44.dp).testTag("dungeon_boss_battle_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = DarkInk)
+                                ) {
+                                    Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Fight", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        fogByFloor[floorIdx] = BooleanArray(floor.width * floor.height) { true }
+                                        fogRevision++
+                                    },
+                                    modifier = Modifier.weight(1f).height(44.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = ScannerCyan, contentColor = DarkInk)
+                                ) {
+                                    Text("Reveal", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                }
                             }
                         }
                     }

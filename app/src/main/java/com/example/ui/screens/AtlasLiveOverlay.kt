@@ -17,12 +17,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import com.example.domain.AtlasArtStyle
 import com.example.domain.AtlasMapLayer
 import com.example.domain.AtlasRenderStats
+import com.example.domain.AtlasTeamToken
+import com.example.domain.AtlasTokenSymbol
 import com.example.domain.LayerPortal
 import com.example.domain.MassOutbreak
 import com.example.domain.PokemonSummary
@@ -44,6 +47,8 @@ import com.example.ui.theme.SensorCrimson
 import com.example.ui.theme.TacticalAmber
 import com.example.ui.theme.TacticalEmerald
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
@@ -82,7 +87,10 @@ internal fun RegionLiveOverlay(
     liveActorPhaseOut: MutableFloatState,
     activeSeason: WorldSeason = WorldSeason.SPRING,
     finderHit: SpeciesFinderHit? = null,
-    artStyle: AtlasArtStyle = AtlasArtStyle.PIXEL_DS
+    artStyle: AtlasArtStyle = AtlasArtStyle.PIXEL_DS,
+    teamTokens: List<AtlasTeamToken> = emptyList(),
+    selectedTeamId: Long = -1L,
+    teamNamesById: Map<Long, String> = emptyMap()
 ) {
     // Demand-gated ticker: 0% idle CPU in Ultra Perf mode!
     var animClockMs by remember { mutableLongStateOf(0L) }
@@ -493,14 +501,193 @@ internal fun RegionLiveOverlay(
             }
         }
 
-        // 10. Pulsing Party Token
-        val ptx = imgLeft + (partyX + 0.5f) * tileW
-        val pty = imgTop + (partyY + 0.5f) * tileH
-        val pr = (13f + (scale - 1f) * 1.8f).coerceIn(13f, 22f)
-        drawCircle(Color(0xFFF59E0B).copy(alpha = (1f - beaconPhase) * 0.8f), pr + beaconPhase * 18f, Offset(ptx, pty), style = Stroke(3.5f))
-        drawCircle(Color.Black.copy(alpha = 0.45f), pr + 3f, Offset(ptx, pty + 3f))
-        drawCircle(Color.White, pr + 3f, Offset(ptx, pty))
-        drawCircle(Color(0xFFE11D48), pr, Offset(ptx, pty))
-        drawCircle(Color.White, pr * 0.38f, Offset(ptx, pty))
+        // 10. Multi-Team / Party Tokens (parked teams first, selected team on top with DS cursor brackets)
+        if (teamTokens.isNotEmpty()) {
+            // Draw parked teams first so the actively controlled team always sits cleanly on top
+            for (pass in 0..1) {
+                teamTokens.forEach { tok ->
+                    val isSel = tok.teamId == selectedTeamId
+                    if ((pass == 1) != isSel) return@forEach
+                    val ptx = imgLeft + (tok.tileX + 0.5f) * tileW
+                    val pty = imgTop + (tok.tileY + 0.5f) * tileH
+                    if (ptx < -80f || ptx > size.width + 80f || pty < -80f || pty > size.height + 80f) return@forEach
+
+                    val baseR = if (isSel) 15f else 12.5f
+                    val pr = (baseR + (scale - 1f) * 1.8f).coerceIn(baseR, if (isSel) 24f else 20f)
+                    val tokCol = Color(tok.colorArgb)
+
+                    if (isSel) {
+                        // Pulsing selection halo + sharp DS corner brackets
+                        drawCircle(
+                            amberCol.copy(alpha = (1f - beaconPhase) * 0.85f),
+                            pr + 3f + beaconPhase * 16f,
+                            Offset(ptx, pty),
+                            style = Stroke(3f)
+                        )
+                        val bHalf = pr + 7f
+                        val bLen = 6f
+                        val corners = arrayOf(
+                            Triple(ptx - bHalf, pty - bHalf, 1f to 1f),
+                            Triple(ptx + bHalf, pty - bHalf, -1f to 1f),
+                            Triple(ptx - bHalf, pty + bHalf, 1f to -1f),
+                            Triple(ptx + bHalf, pty + bHalf, -1f to -1f)
+                        )
+                        for ((cx, cy, dirs) in corners) {
+                            drawLine(amberCol, Offset(cx, cy), Offset(cx + dirs.first * bLen, cy), strokeWidth = 2.6f)
+                            drawLine(amberCol, Offset(cx, cy), Offset(cx, cy + dirs.second * bLen), strokeWidth = 2.6f)
+                        }
+                    }
+
+                    // Crisp shadow + double-framed DS square badge
+                    val badgeHalf = pr
+                    val framePad = 2.5f
+                    drawRect(
+                        color = Color.Black.copy(alpha = 0.50f),
+                        topLeft = Offset(ptx - badgeHalf - framePad, pty - badgeHalf - framePad + 3f),
+                        size = Size((badgeHalf + framePad) * 2f, (badgeHalf + framePad) * 2f)
+                    )
+                    drawRect(
+                        color = if (isSel) amberCol else Color(0xFFF8FAFC),
+                        topLeft = Offset(ptx - badgeHalf - framePad, pty - badgeHalf - framePad),
+                        size = Size((badgeHalf + framePad) * 2f, (badgeHalf + framePad) * 2f)
+                    )
+                    drawRect(
+                        color = Color(0xFF0F172A),
+                        topLeft = Offset(ptx - badgeHalf - 0.8f, pty - badgeHalf - 0.8f),
+                        size = Size((badgeHalf + 0.8f) * 2f, (badgeHalf + 0.8f) * 2f)
+                    )
+                    drawRect(
+                        color = tokCol,
+                        topLeft = Offset(ptx - badgeHalf + 0.8f, pty - badgeHalf + 0.8f),
+                        size = Size((badgeHalf - 0.8f) * 2f, (badgeHalf - 0.8f) * 2f)
+                    )
+
+                    // Crisp geometric symbol glyph
+                    drawAtlasTokenSymbol(
+                        symbol = tok.symbol,
+                        center = Offset(ptx, pty),
+                        radius = pr * 0.62f,
+                        color = Color.White,
+                        scratchPath = scratchPath
+                    )
+
+                    // Compact DS label plate beneath token
+                    val rawLabel = teamNamesById[tok.teamId] ?: "PARTY"
+                    val shortLabel = if (rawLabel.length > 10) rawLabel.take(9) + "…" else rawLabel
+                    routeTextPaint.textSize = if (isSel) 15f else 13f
+                    val textW = routeTextPaint.measureText(shortLabel)
+                    val ly = pty + badgeHalf + 17f
+                    routeRect.set(
+                        ptx - textW * 0.5f - 6f,
+                        ly - 13f,
+                        ptx + textW * 0.5f + 6f,
+                        ly + 4.5f
+                    )
+                    routeBgPaint.color = if (isSel) 0xEE0F172A.toInt() else 0xCC0F172A.toInt()
+                    routeStrokePaint.color = if (isSel) 0xFFD97706.toInt() else (tok.colorArgb or 0xFF000000L).toInt()
+                    routeStrokePaint.strokeWidth = if (isSel) 2f else 1.4f
+                    drawContext.canvas.nativeCanvas.drawRoundRect(routeRect, 3f, 3f, routeBgPaint)
+                    drawContext.canvas.nativeCanvas.drawRoundRect(routeRect, 3f, 3f, routeStrokePaint)
+                    routeTextPaint.color = if (isSel) android.graphics.Color.rgb(254, 243, 199) else android.graphics.Color.WHITE
+                    drawContext.canvas.nativeCanvas.drawText(shortLabel, ptx, ly, routeTextPaint)
+                }
+            }
+        } else {
+            val ptx = imgLeft + (partyX + 0.5f) * tileW
+            val pty = imgTop + (partyY + 0.5f) * tileH
+            val pr = (13f + (scale - 1f) * 1.8f).coerceIn(13f, 22f)
+            drawCircle(Color(0xFFF59E0B).copy(alpha = (1f - beaconPhase) * 0.8f), pr + beaconPhase * 18f, Offset(ptx, pty), style = Stroke(3.5f))
+            drawCircle(Color.Black.copy(alpha = 0.45f), pr + 3f, Offset(ptx, pty + 3f))
+            drawCircle(Color.White, pr + 3f, Offset(ptx, pty))
+            drawCircle(Color(0xFFE11D48), pr, Offset(ptx, pty))
+            drawCircle(Color.White, pr * 0.38f, Offset(ptx, pty))
+        }
+    }
+}
+
+/**
+ * Shared vector geometric renderer for Atlas team tokens so both the live map
+ * Canvas and the DS Team Token Roster Strip show identical crisp pixel-sharp icons.
+ */
+internal fun DrawScope.drawAtlasTokenSymbol(
+    symbol: AtlasTokenSymbol,
+    center: Offset,
+    radius: Float,
+    color: Color,
+    scratchPath: Path = Path()
+) {
+    val cx = center.x
+    val cy = center.y
+    val r = radius
+    when (symbol) {
+        AtlasTokenSymbol.CIRCLE -> {
+            drawCircle(color, radius = r * 0.86f, center = center)
+        }
+        AtlasTokenSymbol.SQUARE -> {
+            val s = r * 1.48f
+            drawRect(color, topLeft = Offset(cx - s * 0.5f, cy - s * 0.5f), size = Size(s, s))
+        }
+        AtlasTokenSymbol.DIAMOND -> {
+            scratchPath.reset()
+            scratchPath.moveTo(cx, cy - r * 1.05f)
+            scratchPath.lineTo(cx + r * 0.92f, cy)
+            scratchPath.lineTo(cx, cy + r * 1.05f)
+            scratchPath.lineTo(cx - r * 0.92f, cy)
+            scratchPath.close()
+            drawPath(scratchPath, color)
+        }
+        AtlasTokenSymbol.TRIANGLE -> {
+            scratchPath.reset()
+            scratchPath.moveTo(cx, cy - r * 1.0f)
+            scratchPath.lineTo(cx + r * 0.98f, cy + r * 0.80f)
+            scratchPath.lineTo(cx - r * 0.98f, cy + r * 0.80f)
+            scratchPath.close()
+            drawPath(scratchPath, color)
+        }
+        AtlasTokenSymbol.STAR -> {
+            scratchPath.reset()
+            val outer = r * 1.08f
+            val inner = r * 0.46f
+            for (i in 0 until 10) {
+                val angle = -PI / 2.0 + i * (PI / 5.0)
+                val rad = if (i % 2 == 0) outer else inner
+                val x = cx + (cos(angle) * rad).toFloat()
+                val y = cy + (sin(angle) * rad).toFloat()
+                if (i == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
+            }
+            scratchPath.close()
+            drawPath(scratchPath, color)
+        }
+        AtlasTokenSymbol.SPARK -> {
+            scratchPath.reset()
+            val outer = r * 1.12f
+            val inner = r * 0.30f
+            for (i in 0 until 8) {
+                val angle = -PI / 2.0 + i * (PI / 4.0)
+                val rad = if (i % 2 == 0) outer else inner
+                val x = cx + (cos(angle) * rad).toFloat()
+                val y = cy + (sin(angle) * rad).toFloat()
+                if (i == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
+            }
+            scratchPath.close()
+            drawPath(scratchPath, color)
+        }
+        AtlasTokenSymbol.HEX -> {
+            scratchPath.reset()
+            for (i in 0 until 6) {
+                val angle = -PI / 2.0 + i * (PI / 3.0)
+                val x = cx + (cos(angle) * r * 1.0f).toFloat()
+                val y = cy + (sin(angle) * r * 1.0f).toFloat()
+                if (i == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
+            }
+            scratchPath.close()
+            drawPath(scratchPath, color)
+        }
+        AtlasTokenSymbol.CROSS -> {
+            val thick = r * 0.62f
+            val span = r * 1.88f
+            drawRect(color, topLeft = Offset(cx - thick * 0.5f, cy - span * 0.5f), size = Size(thick, span))
+            drawRect(color, topLeft = Offset(cx - span * 0.5f, cy - thick * 0.5f), size = Size(span, thick))
+        }
     }
 }

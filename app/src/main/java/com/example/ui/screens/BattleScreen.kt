@@ -1711,7 +1711,6 @@ private fun BattleStageUnitPlate(
                                 color = TacticalAmber.copy(alpha = 0.18f),
                                 border = BorderStroke(0.5.dp, TacticalAmber),
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
                                     .padding(start = 3.dp)
                                     .clickable(onClick = onOpenGm)
                                     .testTag("gm_open_${slot.label.lowercase()}")

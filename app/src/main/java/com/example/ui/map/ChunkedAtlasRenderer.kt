@@ -131,14 +131,15 @@ object ChunkedAtlasRenderer {
         season: WorldSeason = WorldSeason.SPRING,
         timeOfDay: TimeOfDay = TimeOfDay.DAY,
         foamFrame: Int = 0,
-        allowNightWindowGlow: Boolean = true
+        allowNightWindowGlow: Boolean = true,
+        pinSignature: Int = 0
     ): String {
         val styleTag = if (artStyle == AtlasArtStyle.PIXEL_DS) {
             "${artStyle.code}_${season.ordinal}_${timeOfDay.ordinal}_${if (allowNightWindowGlow) 1 else 0}"
         } else {
             "${artStyle.code}_${lod.name}"
         }
-        return "chk_v5_${styleTag}_${layer.code}_${region.id}_${region.seed}_${coord.cx}_${coord.cy}_${pinCount}_${darkTheme}_${if (rgb565) 565 else 888}"
+        return "chk_v5_${styleTag}_${layer.code}_${region.id}_${region.seed}_${coord.cx}_${coord.cy}_${pinCount}_${pinSignature}_${darkTheme}_${if (rgb565) 565 else 888}"
     }
 
     fun getIfCached(key: String): ImageBitmap? = chunkCache.get(key)?.bitmap
@@ -159,9 +160,10 @@ object ChunkedAtlasRenderer {
     ): ImageBitmap {
         applyBudget(profile.maxChunkCacheBytes)
         val rgb565 = profile.useRgb565Chunks
+        val pinSig = pins.fold(pins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
         val key = keyFor(
             region, layer, coord, lod, pins.size, darkTheme, rgb565, artStyle, season, timeOfDay,
-            foamFrame = 0, allowNightWindowGlow = profile.allowNightWindowGlow
+            foamFrame = 0, allowNightWindowGlow = profile.allowNightWindowGlow, pinSignature = pinSig
         )
         chunkCache.get(key)?.let { return it.bitmap }
 

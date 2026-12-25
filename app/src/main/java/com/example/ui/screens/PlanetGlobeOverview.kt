@@ -435,7 +435,7 @@ fun PlanetGlobeOverview(
     // Sync discrete toggles / theme / season immediately
     LaunchedEffect(
         useGlRenderer, hdBundle, darkTheme, sunLonRad, activeSeason,
-        showClouds, showDayNight, showCurrents, showRings, showMoon, pixelScale, selectedNumericReg
+        showClouds, showDayNight, showCurrents, showRings, showMoon, showGraticule, pixelScale, selectedNumericReg
     ) {
         pushFrame()
     }
@@ -710,6 +710,7 @@ fun PlanetGlobeOverview(
                         contentDescription = "Interactive HD 3D planet globe showing $coverageText. Drag to spin, pinch to zoom, double-tap to reset, or use the Region Directory."
                     }
                     .pointerInput(world.id) {
+                        var lastHudUpdateMs = 0L
                         detectTransformGestures { _, pan, zoom, _ ->
                             camera.targetYaw = null
                             camera.targetPitch = null
@@ -725,8 +726,12 @@ fun PlanetGlobeOverview(
                             camera.yawRad -= pan.x * sens * 1.45f
                             camera.pitchRad = (camera.pitchRad + pan.y * sens * 1.25f).coerceIn(-1.35f, 1.35f)
                             camera.yawVel = (-pan.x * sens * 4.8f).coerceIn(-4.2f, 4.2f)
-                            hudLatDeg = (-camera.pitchRad * 180f / PI.toFloat()).roundToInt()
-                            hudLonDeg = PlanetAtlasEngine.wrapLon(camera.yawRad * 180f / PI.toFloat()).roundToInt()
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastHudUpdateMs >= 120L) {
+                                lastHudUpdateMs = nowMs
+                                hudLatDeg = (-camera.pitchRad * 180f / PI.toFloat()).roundToInt()
+                                hudLonDeg = PlanetAtlasEngine.wrapLon(camera.yawRad * 180f / PI.toFloat()).roundToInt()
+                            }
                             latestPushFrame()
                             camera.isDragging = false
                         }

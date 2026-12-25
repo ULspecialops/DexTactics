@@ -100,11 +100,12 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val vm: DexTacticsViewModel = viewModel()
-            LaunchedEffect(savedInstanceState) {
+            remember(savedInstanceState) {
                 if (savedInstanceState != null) {
                     val savedName = savedInstanceState.getString(KEY_CURRENT_TAB)
                     MainTab.entries.firstOrNull { it.name == savedName }?.let(vm::selectTab)
                 }
+                true
             }
             val currentTab by vm.currentTab.collectAsStateWithLifecycle()
             lastKnownTab = currentTab
@@ -770,7 +771,7 @@ private fun DaylightBottomNav(
                     selected = selected,
                     onClick = { onSelectTab(dest.tab) },
                     icon = { Icon(if (selected) dest.selectedIcon else dest.unselectedIcon, contentDescription = dest.tab.label) },
-                    label = { Text(dest.tab.label, maxLines = 1, softWrap = false) },
+                    label = { Text(dest.tab.label, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = if (dest.tab == MainTab.BATTLE) SensorCrimson else ScannerCyan,
                         selectedTextColor = if (dest.tab == MainTab.BATTLE) SensorCrimson else ScannerCyan,

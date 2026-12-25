@@ -212,7 +212,7 @@ fun LocationDossierDialog(
                                 Button(
                                     onClick = { onChallengeLeader("${dossier.leaderName} (${pin.title})", dossier.leaderTeam) },
                                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("atlas_challenge_leader_btn"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = Color.White),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = DarkInk),
                                     shape = RoundedCornerShape(3.dp)
                                 ) {
                                     Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(18.dp))

@@ -245,7 +245,9 @@ fun AtlasMiniMap(
     viewportNormRight: Float,
     viewportNormBottom: Float,
     onTapNormalized: (Float, Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    teamTokens: List<com.example.domain.AtlasTeamToken> = emptyList(),
+    selectedTeamId: Long = -1L
 ) {
     val outbreakColor = TacticalAmber
     val partyColor = SensorCrimson
@@ -284,11 +286,30 @@ fun AtlasMiniMap(
                 drawCircle(outbreakColor, 3.2f, Offset(ox, oy))
             }
 
-            // Party dot
-            val px = (partyX + 0.5f) / regionWidth * size.width
-            val py = (partyY + 0.5f) / regionHeight * size.height
-            drawCircle(Color.White, 4.2f, Offset(px, py))
-            drawCircle(partyColor, 2.8f, Offset(px, py))
+            // Team tokens (draw parked teams first, selected team on top with amber ring)
+            if (teamTokens.isNotEmpty()) {
+                val ordered = teamTokens.sortedBy { if (it.teamId == selectedTeamId) 1 else 0 }
+                ordered.forEach { tok ->
+                    val px = (tok.tileX + 0.5f) / regionWidth * size.width
+                    val py = (tok.tileY + 0.5f) / regionHeight * size.height
+                    val isSel = tok.teamId == selectedTeamId
+                    drawCircle(
+                        if (isSel) outbreakColor else Color.White,
+                        if (isSel) 5.2f else 3.6f,
+                        Offset(px, py)
+                    )
+                    drawCircle(
+                        Color(tok.colorArgb),
+                        if (isSel) 3.4f else 2.4f,
+                        Offset(px, py)
+                    )
+                }
+            } else {
+                val px = (partyX + 0.5f) / regionWidth * size.width
+                val py = (partyY + 0.5f) / regionHeight * size.height
+                drawCircle(Color.White, 4.2f, Offset(px, py))
+                drawCircle(partyColor, 2.8f, Offset(px, py))
+            }
 
             // Viewport rectangle
             val l = (viewportNormLeft.coerceIn(0f, 1f)) * size.width

@@ -1078,7 +1078,13 @@ object BattleEngine {
                 }
                 if (spec.ailment != MajorStatus.NONE) {
                     def = getUnit(primaryDefSlot)!!
-                    val failReason = statusImmunityReason(def, spec.ailment)
+                    val isPranksterBlocked = BattleEffectsRegistry.normalizeAbility(atk.ability) == "prankster" &&
+                        PokeType.DARK in def.effectiveTypes
+                    val failReason = if (isPranksterBlocked) {
+                        "Dark types are immune to Prankster moves."
+                    } else {
+                        statusImmunityReason(def, spec.ailment, field.terrain, move.type, move.apiName)
+                    }
                     if (failReason != null) {
                         log("But it failed! $failReason", BattleEventTone.NEUTRAL)
                     } else {
@@ -1172,7 +1178,7 @@ object BattleEngine {
             }
 
             val hitMultiple = isDoubles && move.isSpreadMove && targets.size > 1
-            if (hitMultiple && getSide(oppSideId).wideGuardActive) {
+            if (isDoubles && move.isSpreadMove && getSide(oppSideId).wideGuardActive) {
                 log("Wide Guard blocked ${move.displayName}!", BattleEventTone.STATUS)
                 continue
             }
@@ -1188,6 +1194,13 @@ object BattleEngine {
                 var def = getUnit(defSlot) ?: continue
                 if (atk.isFainted || def.isFainted) continue
 
+                if (field.terrain == Terrain.PSYCHIC && movePrio > 0 &&
+                    BattleEffectsRegistry.isGrounded(def.effectiveTypes, def.ability)
+                ) {
+                    log("${def.name} is protected by Psychic Terrain!", BattleEventTone.STATUS)
+                    continue
+                }
+
                 val isContact = spec.isContactOverride ?: BattleEffectsRegistry.isContactMove(move)
                 val bypassesProtect = spec.bypassesProtect || atkGm.bypassProtect || (isContact && BattleEffectsRegistry.hasUnseenFist(atk.ability))
 
@@ -1199,11 +1212,12 @@ object BattleEngine {
                             atk = atk.copy(currentHp = (atk.currentHp - chip).coerceAtLeast(0))
                             setUnit(actorSlot, atk)
                             log("${atk.name} was hurt by Spiky Shield (-$chip HP)!", BattleEventTone.STATUS)
+                            if (atk.isFainted) log("${atk.name} fainted!", BattleEventTone.KO)
                         }
                         ProtectKind.KINGS_SHIELD -> if (isContact) {
                             applyStageChange(actorSlot, BattleStatKind.ATK, -1, "King's Shield")
                         }
-                        ProtectKind.BANEFUL_BUNKER -> if (isContact && statusImmunityReason(atk, MajorStatus.POISON) == null) {
+                        ProtectKind.BANEFUL_BUNKER -> if (isContact && statusImmunityReason(atk, MajorStatus.POISON, field.terrain) == null) {
                             setUnit(actorSlot, atk.copy(status = MajorStatus.POISON))
                             log("${atk.name} was poisoned by Baneful Bunker!", BattleEventTone.STATUS)
                         }
@@ -1329,6 +1343,10 @@ object BattleEngine {
                     val effMoveType = BattleMoveHelpers.resolveEffectiveMoveType(move, field)
                     val effPower = BattleMoveHelpers.resolveEffectivePower(move, atk, def, field)
                     val fixedDmg = BattleMoveHelpers.fixedDamageOverride(move, atk, def)
+                    if (spec.isEndeavor && fixedDmg == 0) {
+                        log("But it failed! ${def.name}'s HP is not higher than ${atk.name}'s.", BattleEventTone.NEUTRAL)
+                        continue
+                    }
                     val (atkPair, defPair) = BattleMoveHelpers.resolveCalcStats(move, atk, def, atkStatsAdj, defStatsAdj)
 
                     val dmgResult = if (fixedDmg != null) {
@@ -1753,11 +1771,13 @@ object BattleEngine {
             // Yawn countdown
             if (!u.isFainted && u.yawnPending > 0) {
                 if (u.yawnPending == 1) {
-                    if (u.status == MajorStatus.NONE) {
+                    val yawnBlocked = statusImmunityReason(u, MajorStatus.SLEEP, field.terrain)
+                    if (yawnBlocked == null) {
                         u = u.copy(yawnPending = 0, status = MajorStatus.SLEEP, sleepTurnsLeft = nextInt(1, 4))
                         log("${u.name} fell asleep from Yawn!", BattleEventTone.STATUS)
                     } else {
                         u = u.copy(yawnPending = 0)
+                        log("${u.name} stayed awake! $yawnBlocked", BattleEventTone.NEUTRAL)
                     }
                 } else {
                     u = u.copy(yawnPending = u.yawnPending - 1)
@@ -1923,8 +1943,27 @@ object BattleEngine {
         )
     }
 
-    private fun statusImmunityReason(target: BattleUnit, ailment: MajorStatus): String? {
+    private fun statusImmunityReason(
+        target: BattleUnit,
+        ailment: MajorStatus,
+        terrain: Terrain = Terrain.NONE,
+        moveType: PokeType? = null,
+        moveApiName: String = ""
+    ): String? {
         if (target.status != MajorStatus.NONE) return "${target.name} already has ${target.status.displayName}."
+        val grounded = BattleEffectsRegistry.isGrounded(target.effectiveTypes, target.ability)
+        if (terrain == Terrain.MISTY && grounded) return "Misty Terrain prevents status conditions."
+        if (ailment == MajorStatus.SLEEP && terrain == Terrain.ELECTRIC && grounded) {
+            return "Electric Terrain prevents sleep."
+        }
+        val moveKey = moveApiName.lowercase()
+        val isPowderMove = moveKey in setOf("spore", "sleep-powder", "stun-spore", "poison-powder")
+        if (isPowderMove && PokeType.GRASS in target.effectiveTypes) {
+            return "Grass types are immune to powder moves."
+        }
+        if (ailment == MajorStatus.PARALYSIS && moveType == PokeType.ELECTRIC && PokeType.GROUND in target.effectiveTypes) {
+            return "Ground types are immune to Electric paralysis."
+        }
         return when (ailment) {
             MajorStatus.BURN -> if (PokeType.FIRE in target.effectiveTypes) "Fire types can't be burned." else null
             MajorStatus.FREEZE -> if (PokeType.ICE in target.effectiveTypes) "Ice types can't be frozen." else null

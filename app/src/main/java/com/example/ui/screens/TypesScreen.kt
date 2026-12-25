@@ -205,13 +205,15 @@ fun TypesScreen(
 
 @Composable
 private fun StatusRuleRow(tag: String, color: Color, description: String) {
+    val lum = 0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue
+    val ink = if (lum > 0.45f) Color(0xFF141310) else Color.White
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         Text(
             tag,
             fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 10.5.sp,
-            color = Color.White,
+            color = ink,
             modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(color).padding(horizontal = 7.dp, vertical = 3.dp)
         )
         Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))

@@ -634,7 +634,7 @@ private fun SpeedTrackerPane(
                             modifier = Modifier.size(32.dp).clip(CircleShape).background(if (rank == 1) TacticalEmerald else TacticalPanel),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("#$rank", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (rank == 1) Color.White else SlateMuted)
+                            Text("#$rank", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (rank == 1) com.example.ui.theme.DarkInk else SlateMuted)
                         }
                         PokemonArtwork(entry.displayArtwork(shinyMode), entry.name, 46.dp, accentColor = entry.types.firstOrNull()?.color ?: ScannerCyan)
                         Column(modifier = Modifier.weight(1f)) {

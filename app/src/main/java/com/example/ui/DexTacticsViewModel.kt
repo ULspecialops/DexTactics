@@ -2031,6 +2031,7 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
         val outcome = _lastBattleOutcome.value ?: return
         val ctx = outcome.encounterContext ?: return
         if (_sessionResultRecorded.value != null) return
+        _sessionResultRecorded.value = "Saving..."
         val speciesId = ctx.speciesId
         val speciesName = ctx.speciesName.ifBlank { "Wild Pokémon" }
         viewModelScope.launch {
@@ -2506,6 +2507,10 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
             if (built.isNotEmpty()) {
+                matchOutcomeTracker.clearEncounterContext()
+                matchOutcomeTracker.clearGymBadge()
+                _lastBattleOutcome.value = null
+                _sessionResultRecorded.value = null
                 _arenaState.update { s ->
                     val nextSideB = BattleSideState(
                         id = BattleSideId.SIDE_B,
@@ -2513,7 +2518,7 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                         roster = built,
                         activeIndex = 0
                     )
-                    s.copy(sideB = nextSideB, isBattleActive = false)
+                    s.copy(sideB = nextSideB, isBattleActive = false, winner = null)
                 }
                 _currentTab.value = MainTab.BATTLE
                 _subScreen.value = SubScreen.None
