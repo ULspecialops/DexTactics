@@ -330,12 +330,10 @@ object MultiLayerMapEngine {
         allowedGens: Set<Int>,
         seed: Long
     ): List<EncounterSlot> {
-        val pool = allPokemon.filter {
-            PokemonEcologyEngine.generationOf(it.id) in allowedGens &&
-                it.types.any { t -> t in tile.preferredTypes }
-        }.ifEmpty {
-            allPokemon.filter { PokemonEcologyEngine.generationOf(it.id) in allowedGens }.ifEmpty { allPokemon }
-        }
+        val safePool = PokemonEcologyEngine.usableNonLegendaryPool(allPokemon, allowedGens)
+        val pool = safePool.filter { p ->
+            p.types.any { t -> t in tile.preferredTypes }
+        }.ifEmpty { safePool }
         if (pool.isEmpty()) return emptyList()
         val rng = Random(seed)
         val picks = pool.shuffled(rng).take(5)

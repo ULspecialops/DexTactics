@@ -33,7 +33,7 @@ class PlanetGlProgram {
     private var texMoon: Int = 0
     private var texRegionIds: Int = 0
     private var texturesUploaded: Boolean = false
-    private var moonUploaded: Boolean = false
+    private var lastMoonSeed: Long = Long.MIN_VALUE
 
     // Decoupled upload hashes to skip redundant GPU transfers on layer/cloud/theme changes
     private var lastNormalHash: String = ""
@@ -56,10 +56,12 @@ class PlanetGlProgram {
     private var uBlitTexLoc: Int = -1
     private var uBlitUvScaleLoc: Int = -1
 
-    // Reusable direct native buffers (zero per-upload native alloc churn!)
+    // Reusable direct native buffers & scratch arrays (zero per-upload/release alloc churn!)
     private var rgbaDirectBuf: ByteBuffer? = null
     private var alphaDirectBuf: ByteBuffer? = null
+    private var rgbaPackScratch: IntArray = IntArray(0)
     private var regByteScratch: ByteArray = ByteArray(0)
+    private val singleIdBuf: IntArray = IntArray(1)
 
     private fun obtainRgbaBuffer(byteCount: Int): ByteBuffer {
         val existing = rgbaDirectBuf
@@ -99,6 +101,7 @@ class PlanetGlProgram {
     private var uRingNormalViewLoc: Int = -1
     private var uMoonViewPosLoc: Int = -1
     private var uMoonDirEclipseLoc: Int = -1 // xyz=moonDirWorld, w=sunMoonAlign
+    private var uPickTexelLoc: Int = -1
     private var uTexAlbedoLoc: Int = -1
     private var uTexNormalLoc: Int = -1
     private var uTexCloudLoc: Int = -1
@@ -137,20 +140,18 @@ class PlanetGlProgram {
         GLES20.glAttachShader(prog, vert)
         GLES20.glAttachShader(prog, frag)
         GLES20.glLinkProgram(prog)
-        val linkStatus = IntArray(1)
-        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, singleIdBuf, 0)
         GLES20.glDeleteShader(vert)
         GLES20.glDeleteShader(frag)
-        if (linkStatus[0] == 0) {
+        if (singleIdBuf[0] == 0) {
             Log.e("PlanetGlProgram", "Program link failed: ${GLES20.glGetProgramInfoLog(prog)}")
             GLES20.glDeleteProgram(prog)
             return false
         }
         programId = prog
 
-        val bufs = IntArray(1)
-        GLES20.glGenBuffers(1, bufs, 0)
-        vboId = bufs[0]
+        GLES20.glGenBuffers(1, singleIdBuf, 0)
+        vboId = singleIdBuf[0]
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboId)
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 8 * 4, quadBuffer, GLES20.GL_STATIC_DRAW)
 
@@ -175,6 +176,7 @@ class PlanetGlProgram {
         uRingNormalViewLoc = GLES20.glGetUniformLocation(prog, "uRingNormalView")
         uMoonViewPosLoc = GLES20.glGetUniformLocation(prog, "uMoonViewPos")
         uMoonDirEclipseLoc = GLES20.glGetUniformLocation(prog, "uMoonDirEclipse")
+        uPickTexelLoc = GLES20.glGetUniformLocation(prog, "uPickTexel")
         uTexAlbedoLoc = GLES20.glGetUniformLocation(prog, "uTexAlbedo")
         uTexNormalLoc = GLES20.glGetUniformLocation(prog, "uTexNormal")
         uTexCloudLoc = GLES20.glGetUniformLocation(prog, "uTexCloud")
@@ -189,11 +191,10 @@ class PlanetGlProgram {
             GLES20.glAttachShader(bProg, bVert)
             GLES20.glAttachShader(bProg, bFrag)
             GLES20.glLinkProgram(bProg)
-            val bOk = IntArray(1)
-            GLES20.glGetProgramiv(bProg, GLES20.GL_LINK_STATUS, bOk, 0)
+            GLES20.glGetProgramiv(bProg, GLES20.GL_LINK_STATUS, singleIdBuf, 0)
             GLES20.glDeleteShader(bVert)
             GLES20.glDeleteShader(bFrag)
-            if (bOk[0] != 0) {
+            if (singleIdBuf[0] != 0) {
                 blitProgId = bProg
                 aBlitPosLoc = GLES20.glGetAttribLocation(bProg, "aPos")
                 uBlitTexLoc = GLES20.glGetUniformLocation(bProg, "uTex")
@@ -215,12 +216,10 @@ class PlanetGlProgram {
         if (blitProgId == 0) return false
         if (fboId != 0 && fboTexId != 0 && fboW == targetW && fboH == targetH) return true
         releaseFbo()
-        val texArr = IntArray(1)
-        val fboArr = IntArray(1)
-        GLES20.glGenTextures(1, texArr, 0)
-        GLES20.glGenFramebuffers(1, fboArr, 0)
-        fboTexId = texArr[0]
-        fboId = fboArr[0]
+        GLES20.glGenTextures(1, singleIdBuf, 0)
+        fboTexId = singleIdBuf[0]
+        GLES20.glGenFramebuffers(1, singleIdBuf, 0)
+        fboId = singleIdBuf[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTexId)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
@@ -242,11 +241,13 @@ class PlanetGlProgram {
 
     private fun releaseFbo() {
         if (fboId != 0) {
-            GLES20.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+            singleIdBuf[0] = fboId
+            GLES20.glDeleteFramebuffers(1, singleIdBuf, 0)
             fboId = 0
         }
         if (fboTexId != 0) {
-            GLES20.glDeleteTextures(1, intArrayOf(fboTexId), 0)
+            singleIdBuf[0] = fboTexId
+            GLES20.glDeleteTextures(1, singleIdBuf, 0)
             fboTexId = 0
         }
         fboW = 0
@@ -293,10 +294,18 @@ class PlanetGlProgram {
             lastPickH = bundle.pickHeight
         }
 
-        if (!moonUploaded) {
-            val moonPixels = HdPlanetTextureBaker.bakeMoonTexture(bundle.planetaryAtlas.settings.seed)
-            uploadRgbaIntArray(texMoon, HdPlanetTextureBaker.MOON_W, HdPlanetTextureBaker.MOON_H, moonPixels, linear = false, useSubImage = false)
-            moonUploaded = true
+        val moonSeed = bundle.planetaryAtlas.settings.seed
+        if (lastMoonSeed != moonSeed) {
+            val moonPixels = HdPlanetTextureBaker.bakeMoonTexture(moonSeed)
+            uploadRgbaIntArray(
+                texMoon,
+                HdPlanetTextureBaker.MOON_W,
+                HdPlanetTextureBaker.MOON_H,
+                moonPixels,
+                linear = false,
+                useSubImage = texturesUploaded && lastMoonSeed != Long.MIN_VALUE
+            )
+            lastMoonSeed = moonSeed
         }
 
         uploadedVramBytes = bundle.approxGpuBytes + (HdPlanetTextureBaker.MOON_W * HdPlanetTextureBaker.MOON_H * 4L)
@@ -304,28 +313,39 @@ class PlanetGlProgram {
     }
 
     fun uploadMoonIfNeeded(seed: Long) {
-        if (programId == 0 || moonUploaded) return
+        if (programId == 0 || lastMoonSeed == seed) return
         val moonPixels = HdPlanetTextureBaker.bakeMoonTexture(seed)
-        uploadRgbaIntArray(texMoon, HdPlanetTextureBaker.MOON_W, HdPlanetTextureBaker.MOON_H, moonPixels, linear = false, useSubImage = false)
-        moonUploaded = true
+        uploadRgbaIntArray(
+            texMoon,
+            HdPlanetTextureBaker.MOON_W,
+            HdPlanetTextureBaker.MOON_H,
+            moonPixels,
+            linear = false,
+            useSubImage = texturesUploaded && lastMoonSeed != Long.MIN_VALUE
+        )
+        lastMoonSeed = seed
     }
 
     private fun uploadRgbaIntArray(texId: Int, w: Int, h: Int, pixels: IntArray, linear: Boolean, useSubImage: Boolean) {
         val count = w * h
         val totalBytes = count * 4
+        if (rgbaPackScratch.size < count) rgbaPackScratch = IntArray(count)
+        val dst = rgbaPackScratch
+        // Little-endian RGBA memory order: byte[0]=R, byte[1]=G, byte[2]=B, byte[3]=A
+        if (ByteOrder.nativeOrder() === ByteOrder.LITTLE_ENDIAN) {
+            for (i in 0 until count) {
+                val c = pixels[i]
+                dst[i] = (c and -0xff0100) or ((c and 0x000000FF) shl 16) or ((c ushr 16) and 0x000000FF)
+            }
+        } else {
+            for (i in 0 until count) {
+                val c = pixels[i]
+                dst[i] = (c shl 8) or ((c ushr 24) and 0xFF)
+            }
+        }
         val buf = obtainRgbaBuffer(totalBytes)
         val intBuf = buf.asIntBuffer()
-        // Little-endian RGBA memory order: byte[0]=R, byte[1]=G, byte[2]=B, byte[3]=A
-        val isLittleEndian = ByteOrder.nativeOrder() === ByteOrder.LITTLE_ENDIAN
-        for (i in 0 until count) {
-            val c = pixels[i]
-            val packed = if (isLittleEndian) {
-                (c and -0xff0100) or ((c and 0x000000FF) shl 16) or ((c ushr 16) and 0x000000FF)
-            } else {
-                (c shl 8) or ((c ushr 24) and 0xFF)
-            }
-            intBuf.put(i, packed)
-        }
+        intBuf.put(dst, 0, count)
         buf.position(0)
         val filter = if (linear) GLES20.GL_LINEAR else GLES20.GL_NEAREST
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
@@ -469,6 +489,9 @@ class PlanetGlProgram {
         GLES20.glUniform3f(uRingNormalViewLoc, rnVx / rnLen, rnVy / rnLen, rnVz / rnLen)
         GLES20.glUniform3f(uMoonViewPosLoc, mvX, mvY, mvZ)
         GLES20.glUniform4f(uMoonDirEclipseLoc, mdX, mdY, mdZ, mSunAlign)
+        val pickDu = if (lastPickW > 0) 1f / lastPickW.toFloat() else 0.00390625f
+        val pickDv = if (lastPickH > 0) 1f / lastPickH.toFloat() else 0.0078125f
+        GLES20.glUniform2f(uPickTexelLoc, pickDu, pickDv)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texAlbedo)
@@ -525,19 +548,21 @@ class PlanetGlProgram {
             programId = 0
         }
         if (vboId != 0) {
-            GLES20.glDeleteBuffers(1, intArrayOf(vboId), 0)
+            singleIdBuf[0] = vboId
+            GLES20.glDeleteBuffers(1, singleIdBuf, 0)
             vboId = 0
         }
         val tex = intArrayOf(texAlbedo, texNormalSpecLight, texClouds, texMoon, texRegionIds)
         GLES20.glDeleteTextures(5, tex, 0)
         texAlbedo = 0; texNormalSpecLight = 0; texClouds = 0; texMoon = 0; texRegionIds = 0
         texturesUploaded = false
-        moonUploaded = false
+        lastMoonSeed = Long.MIN_VALUE
         lastNormalHash = ""
         lastCloudHash = ""
         lastPickHash = ""
         rgbaDirectBuf = null
         alphaDirectBuf = null
+        rgbaPackScratch = IntArray(0)
         regByteScratch = ByteArray(0)
         uploadedVramBytes = 0L
     }
@@ -546,9 +571,8 @@ class PlanetGlProgram {
         val id = GLES20.glCreateShader(type)
         GLES20.glShaderSource(id, source)
         GLES20.glCompileShader(id)
-        val ok = IntArray(1)
-        GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, ok, 0)
-        if (ok[0] == 0) {
+        GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, singleIdBuf, 0)
+        if (singleIdBuf[0] == 0) {
             Log.e("PlanetGlProgram", "Shader compile failed ($type): ${GLES20.glGetShaderInfoLog(id)}")
             GLES20.glDeleteShader(id)
             return 0
@@ -605,6 +629,7 @@ class PlanetGlProgram {
             uniform vec3 uRingNormalView; // hoisted tilted ring normal in view space
             uniform vec3 uMoonViewPos;    // hoisted moon center in view space
             uniform vec4 uMoonDirEclipse; // xyz=moonDirWorld, w=sunMoonAlign
+            uniform vec2 uPickTexel;      // (1/pickW, 1/pickH)
 
             uniform sampler2D uTexAlbedo;
             uniform sampler2D uTexNormal;
@@ -724,14 +749,22 @@ class PlanetGlProgram {
                 mUv.x += uTimeCloudMoon.z * INV_2PI;
                 mediump vec4 mTex = texture2D(uTexMoon, mUv);
                 mediump float ndl = dot(mNormalWorld, uSunDir);
-                mediump float shade;
+                mediump vec3 mLight;
                 if (uFlags.x > 0.5) {
                     mediump float ld = ndl + (dither - 0.5) * 0.16;
-                    shade = (ld > 0.42) ? 1.08 : (ld > 0.05) ? 0.76 : 0.26;
+                    if (ld > 0.42) {
+                        mLight = vec3(1.08, 1.06, 1.02);
+                    } else if (ld > 0.05) {
+                        mLight = vec3(0.76, 0.78, 0.82);
+                    } else {
+                        mediump float earthFacing = clamp(dot(mNormalWorld, -uMoonDirEclipse.xyz), 0.0, 1.0);
+                        mediump float shine = step(0.35, earthFacing + (dither - 0.5) * 0.22) * earthFacing;
+                        mLight = vec3(0.20, 0.24, 0.34) + vec3(0.10, 0.26, 0.34) * shine;
+                    }
                 } else {
-                    shade = (ndl > 0.25) ? 1.05 : 0.74;
+                    mLight = (ndl > 0.25) ? vec3(1.05) : vec3(0.74);
                 }
-                return vec4(quantizeDs(mTex.rgb * shade * (0.86 + mTex.a * 0.22)), 1.0);
+                return vec4(quantizeDs(mTex.rgb * mLight * (0.86 + mTex.a * 0.22)), 1.0);
             }
 
             void main() {
@@ -750,25 +783,26 @@ class PlanetGlProgram {
                 float sp = sin(uYawPitch.y);
                 float timeSec = uTimeCloudMoon.x;
 
-                mediump vec3 col = renderPixelSpace(pix, uYawPitch.x, uYawPitch.y, timeSec, dither, uFlags2.y);
+                mediump vec3 col = vec3(0.0);
+                if (r > 1.0) {
+                    col = renderPixelSpace(pix, uYawPitch.x, uYawPitch.y, timeSec, dither, uFlags2.y);
 
-                mediump vec4 backRing = samplePixelRings(p, cy, sy, cp, sp, 0.0, dither);
-                if (backRing.a > 0.5) col = backRing.rgb;
-                mediump vec4 backMoon = samplePixelMoon(p, cy, sy, cp, sp, 0.0, dither, pxStep);
-                if (backMoon.a > 0.5) col = backMoon.rgb;
+                    mediump vec4 backRing = samplePixelRings(p, cy, sy, cp, sp, 0.0, dither);
+                    if (backRing.a > 0.5) col = backRing.rgb;
+                    mediump vec4 backMoon = samplePixelMoon(p, cy, sy, cp, sp, 0.0, dither, pxStep);
+                    if (backMoon.a > 0.5) col = backMoon.rgb;
 
-                if (r >= 1.0 && r < 1.12) {
-                    mediump float rimT = (r - 1.0) * 8.3333333;
-                    vec3 rimWorld = normalize(viewToWorld(vec3(p / max(r, 0.001), 0.15), cy, sy, cp, sp));
-                    mediump float sunSide = (uFlags.x > 0.5) ? step(-0.22, dot(rimWorld, uSunDir)) : 1.0;
-                    if (rimT < 0.34) {
-                        col = mix(vec3(0.16, 0.34, 0.62), vec3(0.36, 0.78, 0.98), sunSide);
-                    } else if (dither > rimT * 1.15) {
-                        col = mix(vec3(0.12, 0.25, 0.48), vec3(0.28, 0.62, 0.86), sunSide);
+                    if (r < 1.12) {
+                        mediump float rimT = (r - 1.0) * 8.3333333;
+                        vec3 rimWorld = normalize(viewToWorld(vec3(p / max(r, 0.001), 0.15), cy, sy, cp, sp));
+                        mediump float sunSide = (uFlags.x > 0.5) ? step(-0.22, dot(rimWorld, uSunDir)) : 1.0;
+                        if (rimT < 0.34) {
+                            col = mix(vec3(0.16, 0.34, 0.62), vec3(0.36, 0.78, 0.98), sunSide);
+                        } else if (dither > rimT * 1.15) {
+                            col = mix(vec3(0.12, 0.25, 0.48), vec3(0.28, 0.62, 0.86), sunSide);
+                        }
                     }
-                }
-
-                if (r <= 1.0) {
+                } else {
                     if (r > 1.0 - pxStep * 1.18) {
                         col = vec3(0.06, 0.09, 0.16);
                     } else {
@@ -788,8 +822,8 @@ class PlanetGlProgram {
                             float selId = uTimeCloudMoon.w;
                             float hereId = texture2D(uTexRegion, uv).r;
                             if (abs(hereId - selId) < 0.002) {
-                                float dU = 0.00390625;
-                                float dV = 0.0078125;
+                                float dU = uPickTexel.x;
+                                float dV = uPickTexel.y;
                                 float nDiff =
                                     step(0.002, abs(texture2D(uTexRegion, uv + vec2(dU, 0.0)).r - selId)) +
                                     step(0.002, abs(texture2D(uTexRegion, uv - vec2(dU, 0.0)).r - selId)) +
@@ -811,20 +845,27 @@ class PlanetGlProgram {
                             }
                         }
 
-                        vec3 east = normalize(vec3(worldN.z, 0.0, -worldN.x) + vec3(0.0001, 0.0, 0.0));
+                        vec3 east = (abs(worldN.y) > 0.99)
+                            ? vec3(1.0, 0.0, 0.0)
+                            : normalize(vec3(worldN.z, 0.0, -worldN.x));
                         vec3 north = normalize(cross(worldN, east));
-                        vec3 reliefN = normalize(worldN + east * ((nsl.r * 2.0 - 1.0) * 0.72) + north * ((nsl.g * 2.0 - 1.0) * 0.72));
+                        float reliefAmp = 0.72 * (1.0 - smoothstep(0.92, 0.99, abs(worldN.y)));
+                        vec3 reliefN = normalize(worldN + east * ((nsl.r * 2.0 - 1.0) * reliefAmp) + north * ((nsl.g * 2.0 - 1.0) * reliefAmp));
 
                         mediump float ndlMacro = dot(worldN, uSunDir);
                         mediump float ndlRelief = dot(reliefN, uSunDir);
 
                         vec2 cloudUv = vec2(uv.x + uTimeCloudMoon.y, uv.y);
+                        mediump float cloudVal = 0.0;
                         mediump float cloudHit = 0.0;
                         mediump float cloudShadow = 0.0;
                         if (uFlags.y > 0.5) {
-                            vec2 shadUv = vec2(cloudUv.x - 0.012, clamp(cloudUv.y + 0.009, 0.0, 1.0));
-                            cloudHit = step(0.46, texture2D(uTexCloud, cloudUv).r);
-                            cloudShadow = step(0.50, texture2D(uTexCloud, shadUv).r) * (1.0 - cloudHit);
+                            cloudVal = texture2D(uTexCloud, cloudUv).r;
+                            cloudHit = step(0.46, cloudVal);
+                            if (cloudHit < 0.5 && (uFlags.x < 0.5 || ndlMacro >= -0.22)) {
+                                vec2 shadUv = vec2(cloudUv.x - 0.012, clamp(cloudUv.y + 0.009, 0.0, 1.0));
+                                cloudShadow = step(0.50, texture2D(uTexCloud, shadUv).r);
+                            }
                         }
 
                         mediump vec3 surfaceCol;
@@ -840,7 +881,7 @@ class PlanetGlProgram {
                             if (cloudShadow > 0.5) surfaceCol *= vec3(0.68, 0.72, 0.84);
 
                             if (uFlags2.x > 0.5 && isWater > 0.4 && ndlMacro > 0.05) {
-                                mediump float wave = step(0.88, sin(uv.x * 110.0 + floor(timeSec * 2.5) * 0.8) * cos(uv.y * 64.0));
+                                mediump float wave = step(0.88, sin(uv.x * 113.09733 + floor(timeSec * 2.5) * 0.8) * cos(uv.y * 64.0));
                                 if (wave > 0.5 && cloudShadow < 0.5) {
                                     surfaceCol = mix(surfaceCol, vec3(0.85, 0.96, 1.0), 0.72);
                                 }
@@ -873,8 +914,8 @@ class PlanetGlProgram {
                             mediump float absLat = abs(worldN.y);
                             if (absLat > 0.72 && absLat < 0.95 && ndlMacro < 0.12) {
                                 float stepT = floor(timeSec * 3.0) * 0.55;
-                                mediump float aw1 = sin(uv.x * 24.0 + stepT);
-                                mediump float aw2 = cos(uv.x * 36.0 - stepT * 0.8 + absLat * 14.0);
+                                mediump float aw1 = sin(uv.x * 25.13274 + stepT);
+                                mediump float aw2 = cos(uv.x * 37.69911 - stepT * 0.8 + absLat * 14.0);
                                 if (absLat > 0.76 && absLat < 0.88 && aw1 > 0.34 && dither > 0.38) {
                                     surfaceCol = vec3(0.22, 0.94, 0.72);
                                 } else if (absLat > 0.82 && absLat < 0.94 && aw2 > 0.48 && dither > 0.48) {
@@ -889,11 +930,30 @@ class PlanetGlProgram {
                         }
 
                         if (cloudHit > 0.5) {
-                            surfaceCol = (uFlags.x > 0.5)
-                                ? ((ndlMacro > 0.12) ? vec3(0.96, 0.98, 1.0)
-                                    : (ndlMacro > -0.06) ? vec3(0.96, 0.78, 0.68)
-                                    : vec3(0.26, 0.30, 0.48))
-                                : vec3(0.96, 0.98, 1.0);
+                            mediump float topMask = step(0.62, cloudVal + (dither - 0.5) * 0.14);
+                            if (uFlags.x > 0.5) {
+                                if (ndlMacro > 0.12) {
+                                    surfaceCol = (topMask > 0.5)
+                                        ? vec3(0.99, 1.0, 1.0)
+                                        : vec3(0.80, 0.86, 0.94);
+                                } else if (ndlMacro >= -0.08) {
+                                    mediump float termT = (ndlMacro + 0.08) * 5.0 + (dither - 0.5) * 0.24;
+                                    mediump vec3 dayCloud = (topMask > 0.5) ? vec3(0.99, 1.0, 1.0) : vec3(0.80, 0.86, 0.94);
+                                    mediump vec3 rimCloud = (topMask > 0.5) ? vec3(1.0, 0.82, 0.58) : vec3(0.76, 0.50, 0.44);
+                                    mediump vec3 nightCloud = (topMask > 0.5) ? vec3(0.32, 0.38, 0.58) : vec3(0.20, 0.24, 0.40);
+                                    surfaceCol = (termT > 0.72) ? dayCloud
+                                        : (termT < 0.22) ? nightCloud
+                                        : rimCloud;
+                                } else {
+                                    surfaceCol = (topMask > 0.5)
+                                        ? vec3(0.32, 0.38, 0.58)
+                                        : vec3(0.20, 0.24, 0.40);
+                                }
+                            } else {
+                                surfaceCol = (topMask > 0.5)
+                                    ? vec3(0.99, 1.0, 1.0)
+                                    : vec3(0.82, 0.88, 0.96);
+                            }
                         }
 
                         if (vz < 0.24 && (uFlags.x < 0.5 || ndlMacro > 0.0) && dither > 0.52) {

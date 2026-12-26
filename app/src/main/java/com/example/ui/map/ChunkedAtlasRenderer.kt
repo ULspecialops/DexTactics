@@ -10,6 +10,7 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.domain.AtlasArtStyle
+import com.example.domain.AtlasBitmapBudget
 import com.example.domain.AtlasMapLayer
 import com.example.domain.AtlasRenderStats
 import com.example.domain.ChunkCoord
@@ -23,6 +24,7 @@ import com.example.domain.TtrpgBiome
 import com.example.domain.TtrpgPin
 import com.example.domain.TtrpgRegion
 import com.example.domain.WorldSeason
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -51,13 +53,17 @@ object ChunkedAtlasRenderer {
     private val bitmapPoolLock = Any()
     private val regionKeysLock = Any()
     private val regionKeyIndex = HashMap<String, MutableSet<String>>()
+    private val keyToRegionId = ConcurrentHashMap<String, String>()
+    private val keyToCoord = ConcurrentHashMap<String, ChunkCoord>()
     private val pixelBufPool = ArrayDeque<IntArray>(4)
     private val bitmapPool = ArrayDeque<PooledBitmap>(16)
 
     private val chunkCache = object : LruCache<String, CachedChunk>(DEFAULT_MAX_BYTES) {
         override fun sizeOf(key: String, value: CachedChunk): Int = value.byteSize
         override fun entryRemoved(evicted: Boolean, key: String, oldValue: CachedChunk, newValue: CachedChunk?) {
-            removeIndexedKey(key)
+            if (newValue == null) {
+                removeIndexedKey(key)
+            }
             if (evicted && newValue == null) {
                 offerBitmapToPool(oldValue.raw)
             }
@@ -65,30 +71,21 @@ object ChunkedAtlasRenderer {
     }
     private val landDistCache = object : LruCache<String, IntArray>(5) {}
 
-    private fun extractRegionId(key: String): String? {
-        val marker = key.indexOf("_r_")
-        return if (marker >= 0) {
-            val start = marker + 3
-            val end = key.indexOf('_', start)
-            if (end > start) key.substring(start, end) else null
-        } else null
-    }
-
-    private fun indexRegionKey(regionId: String, key: String) {
+    private fun indexRegionKey(regionId: String, key: String, coord: ChunkCoord) {
+        keyToRegionId[key] = regionId
+        keyToCoord[key] = coord
         synchronized(regionKeysLock) {
-            val set = regionKeyIndex.getOrPut(regionId) { HashSet(16) }
-            set.add(key)
+            regionKeyIndex.getOrPut(regionId) { HashSet(16) }.add(key)
         }
     }
 
     private fun removeIndexedKey(key: String) {
+        keyToCoord.remove(key)
+        val regionId = keyToRegionId.remove(key) ?: return
         synchronized(regionKeysLock) {
-            val iter = regionKeyIndex.values.iterator()
-            while (iter.hasNext()) {
-                val set = iter.next()
-                set.remove(key)
-                if (set.isEmpty()) iter.remove()
-            }
+            val set = regionKeyIndex[regionId] ?: return
+            set.remove(key)
+            if (set.isEmpty()) regionKeyIndex.remove(regionId)
         }
     }
 
@@ -101,7 +98,12 @@ object ChunkedAtlasRenderer {
         }
     }
 
-    private fun acquireBitmap(w: Int, h: Int, cfg: Bitmap.Config): Pair<Bitmap, Boolean> {
+    private fun acquireBitmap(
+        w: Int,
+        h: Int,
+        cfg: Bitmap.Config,
+        eraseBeforeReuse: Boolean = true
+    ): Pair<Bitmap, Boolean> {
         val tw = w.coerceAtLeast(1)
         val th = h.coerceAtLeast(1)
         val nowNs = System.nanoTime()
@@ -114,10 +116,10 @@ object ChunkedAtlasRenderer {
                     iter.remove()
                     continue
                 }
-                val cooledDown = (nowNs - entry.evictedAtNs) >= RECYCLE_COOLDOWN_NS || bitmapPool.size >= 3
+                val cooledDown = (nowNs - entry.evictedAtNs) >= RECYCLE_COOLDOWN_NS
                 if (cooledDown && b.isMutable && b.width == tw && b.height == th && b.config == cfg) {
                     iter.remove()
-                    if (cfg == Bitmap.Config.ARGB_8888) {
+                    if (eraseBeforeReuse && cfg == Bitmap.Config.ARGB_8888) {
                         b.eraseColor(Color.TRANSPARENT)
                     }
                     return b to true
@@ -149,6 +151,11 @@ object ChunkedAtlasRenderer {
         }
     }
 
+    fun applyBudget(profile: ResolvedPerfProfile) {
+        val memBudget = AtlasBitmapBudget.compute(profile)
+        applyBudget(memBudget.chunkCacheBytes, memBudget.maxPooledBitmaps)
+    }
+
     fun applyBudget(maxBytes: Int, pooledBitmapCap: Int = maxPooledBitmaps) {
         val target = maxBytes.coerceIn(MIN_BUDGET_BYTES, MAX_BUDGET_BYTES)
         synchronized(budgetLock) {
@@ -174,11 +181,56 @@ object ChunkedAtlasRenderer {
             regionKeyIndex.remove(regionId)?.toList()
         }
         if (indexedKeys != null) {
-            indexedKeys.forEach { chunkCache.remove(it) }
+            indexedKeys.forEach { k ->
+                chunkCache.remove(k)
+                keyToCoord.remove(k)
+                if (keyToRegionId[k] == regionId) keyToRegionId.remove(k)
+            }
         } else {
             val needle = "_${regionId}_"
             chunkCache.snapshot().keys.forEach { k -> if (k.contains(needle)) chunkCache.remove(k) }
         }
+        invalidateLandDist(regionId)
+    }
+
+    /**
+     * Invalidates only the specified chunks (and optionally their 8 surrounding seam neighbors)
+     * for [regionId], avoiding full-region cache wipes during Map Painter strokes.
+     */
+    fun invalidateChunkCoords(
+        regionId: String,
+        coords: Collection<ChunkCoord>,
+        includeNeighbors: Boolean = true,
+        invalidateLandDist: Boolean = true
+    ) {
+        if (coords.isEmpty()) return
+        val targets = HashSet<ChunkCoord>(coords.size * if (includeNeighbors) 9 else 1)
+        for (c in coords) {
+            if (!includeNeighbors) {
+                targets.add(c)
+            } else {
+                for (dy in -1..1) {
+                    val ny = c.cy + dy
+                    if (ny < 0) continue
+                    for (dx in -1..1) {
+                        val nx = c.cx + dx
+                        if (nx < 0) continue
+                        targets.add(ChunkCoord(nx, ny))
+                    }
+                }
+            }
+        }
+        val toRemove: List<String> = synchronized(regionKeysLock) {
+            val keys = regionKeyIndex[regionId] ?: return@synchronized emptyList()
+            keys.filter { k -> keyToCoord[k] in targets }
+        }
+        toRemove.forEach { chunkCache.remove(it) }
+        if (invalidateLandDist) {
+            invalidateLandDist(regionId)
+        }
+    }
+
+    private fun invalidateLandDist(regionId: String) {
         val distPrefix = "${regionId}_"
         landDistCache.snapshot().keys.forEach { k ->
             if (k == regionId || k.startsWith(distPrefix)) landDistCache.remove(k)
@@ -200,6 +252,8 @@ object ChunkedAtlasRenderer {
         landDistCache.evictAll()
         synchronized(regionKeysLock) {
             regionKeyIndex.clear()
+            keyToRegionId.clear()
+            keyToCoord.clear()
         }
         synchronized(bitmapPoolLock) {
             pixelBufPool.clear()
@@ -222,8 +276,9 @@ object ChunkedAtlasRenderer {
         allowNightWindowGlow: Boolean = true,
         pinSignature: Int = 0
     ): String {
+        val normalizedFoam = foamFrame and 1
         val styleTag = if (artStyle == AtlasArtStyle.PIXEL_DS) {
-            "${artStyle.code}_${season.ordinal}_${timeOfDay.ordinal}_${if (allowNightWindowGlow) 1 else 0}"
+            "${artStyle.code}_${season.ordinal}_${timeOfDay.ordinal}_${if (allowNightWindowGlow) 1 else 0}_f$normalizedFoam"
         } else {
             "${artStyle.code}_${lod.name}"
         }
@@ -246,12 +301,13 @@ object ChunkedAtlasRenderer {
         timeOfDay: TimeOfDay = TimeOfDay.DAY,
         foamFrame: Int = 0
     ): ImageBitmap {
-        applyBudget(profile.maxChunkCacheBytes)
+        applyBudget(profile)
         val rgb565 = profile.useRgb565Chunks
+        val activeFoam = foamFrame and 1
         val pinSig = pins.fold(pins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
         val key = keyFor(
             region, layer, coord, lod, pins.size, darkTheme, rgb565, artStyle, season, timeOfDay,
-            foamFrame = 0, allowNightWindowGlow = profile.allowNightWindowGlow, pinSignature = pinSig
+            foamFrame = activeFoam, allowNightWindowGlow = profile.allowNightWindowGlow, pinSignature = pinSig
         )
         chunkCache.get(key)?.let { return it.bitmap }
 
@@ -269,7 +325,8 @@ object ChunkedAtlasRenderer {
             if (artStyle == AtlasArtStyle.PIXEL_DS) {
                 bmpW = (bounds.tileWidth * DsPixelChunkRasterizer.TILE).coerceAtLeast(1)
                 bmpH = (bounds.tileHeight * DsPixelChunkRasterizer.TILE).coerceAtLeast(1)
-                val acquired = acquireBitmap(bmpW, bmpH, cfg)
+                // setPixels overwrites 100% of pixels, so skip redundant eraseColor.
+                val acquired = acquireBitmap(bmpW, bmpH, cfg, eraseBeforeReuse = false)
                 raw = acquired.first
                 reused = acquired.second
                 val pxBuf = acquirePixelBuf(bmpW * bmpH)
@@ -289,7 +346,7 @@ object ChunkedAtlasRenderer {
                                 season = season,
                                 timeOfDay = timeOfDay,
                                 darkTheme = darkTheme,
-                                foamFrame = 0,
+                                foamFrame = activeFoam,
                                 allowNightWindowGlow = profile.allowNightWindowGlow,
                                 drawProps = true,
                                 drawLandmarks = true
@@ -305,7 +362,7 @@ object ChunkedAtlasRenderer {
                                 ex = bounds.endX,
                                 ey = bounds.endY,
                                 darkTheme = darkTheme,
-                                foamFrame = 0
+                                foamFrame = activeFoam
                             )
                         } else {
                             pxBuf.fill(0, 0, bmpW * bmpH)
@@ -319,7 +376,8 @@ object ChunkedAtlasRenderer {
                                 sy = bounds.startY,
                                 ex = bounds.endX,
                                 ey = bounds.endY,
-                                darkTheme = darkTheme
+                                darkTheme = darkTheme,
+                                animFrame = activeFoam
                             )
                         } else {
                             pxBuf.fill(0, 0, bmpW * bmpH)
@@ -349,8 +407,8 @@ object ChunkedAtlasRenderer {
 
             val img = raw.asImageBitmap()
             val bytes = bmpW * bmpH * if (rgb565) 2 else 4
+            indexRegionKey(region.id, key, coord)
             chunkCache.put(key, CachedChunk(img, raw, bytes))
-            indexRegionKey(region.id, key)
             AtlasRenderStats.recordChunkBuild(System.nanoTime() - startNs, reused)
             img
         }

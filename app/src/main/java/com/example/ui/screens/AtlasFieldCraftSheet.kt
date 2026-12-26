@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -101,17 +102,31 @@ fun AtlasFieldCraftDialog(
     onToggleClustering: () -> Unit,
     onUpdateOverlays: (AtlasRegionOverlays, String) -> Unit,
     onFocusTile: (Int, Int, Float) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onEnsureLayerVisible: (String) -> Unit = {}
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var noteTitle by remember { mutableStateOf("") }
     var noteBody by remember { mutableStateOf("") }
     var campName by remember { mutableStateOf("Camp ($partyX,$partyY)") }
+    var campNameDirty by remember { mutableStateOf(false) }
     var routeName by remember { mutableStateOf("Trail ${overlays.routes.size + 1}") }
+    var routeNameDirty by remember { mutableStateOf(false) }
     var routeStyle by remember { mutableStateOf(AtlasRouteStyle.ROAD) }
     var territoryName by remember { mutableStateOf("Zone ${overlays.territories.size + 1}") }
+    var territoryNameDirty by remember { mutableStateOf(false) }
     var territoryRadius by remember { mutableIntStateOf(8) }
     var territoryColor by remember { mutableStateOf(0xFF3D7AB8L) }
+
+    LaunchedEffect(partyX, partyY) {
+        if (!campNameDirty) campName = "Camp ($partyX,$partyY)"
+    }
+    LaunchedEffect(overlays.routes.size) {
+        if (!routeNameDirty) routeName = "Trail ${overlays.routes.size + 1}"
+    }
+    LaunchedEffect(overlays.territories.size) {
+        if (!territoryNameDirty) territoryName = "Zone ${overlays.territories.size + 1}"
+    }
 
     val territoryColors = remember {
         listOf(0xFF3D7AB8L, 0xFF4E9A5AL, 0xFFC84B4BL, 0xFFC9983AL, 0xFF7C3AEDL)
@@ -198,11 +213,14 @@ fun AtlasFieldCraftDialog(
                         0 -> {
                             OutlinedTextField(
                                 value = campName,
-                                onValueChange = { campName = it.take(28) },
+                                onValueChange = { campName = it.take(28); campNameDirty = true },
                                 label = { Text("Campsite name") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            if (!showCampsites) {
+                                Text("Camps layer is currently hidden — setting a camp will turn it on.", style = MaterialTheme.typography.labelSmall, color = TacticalAmber)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
                                     onClick = {
@@ -217,9 +235,15 @@ fun AtlasFieldCraftDialog(
                                             lastEventSummary = event,
                                             createdAtMs = System.currentTimeMillis()
                                         )
+                                        val turnedOn = if (!showCampsites) {
+                                            onToggleCampsites()
+                                            onEnsureLayerVisible("camps")
+                                            " (Camps layer enabled)"
+                                        } else ""
+                                        campNameDirty = false
                                         onUpdateOverlays(
                                             overlays.copy(campsites = (listOf(camp) + overlays.campsites).take(AtlasRegionOverlays.MAX_CAMPSITES)),
-                                            "Camp set: $event"
+                                            "Camp set: $event$turnedOn"
                                         )
                                     },
                                     modifier = Modifier.weight(1f).testTag("field_craft_set_camp_btn"),
@@ -272,6 +296,9 @@ fun AtlasFieldCraftDialog(
                                 maxLines = 3,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            if (!showNotes) {
+                                Text("Notes layer is currently hidden — pinning a note will turn it on.", style = MaterialTheme.typography.labelSmall, color = TacticalAmber)
+                            }
                             Button(
                                 onClick = {
                                     val note = AtlasFieldNote(
@@ -284,9 +311,14 @@ fun AtlasFieldCraftDialog(
                                     )
                                     noteTitle = ""
                                     noteBody = ""
+                                    val turnedOn = if (!showNotes) {
+                                        onToggleNotes()
+                                        onEnsureLayerVisible("notes")
+                                        " (Notes layer enabled)"
+                                    } else ""
                                     onUpdateOverlays(
                                         overlays.copy(notes = (listOf(note) + overlays.notes).take(AtlasRegionOverlays.MAX_NOTES)),
-                                        "Pinned field note at ($partyX, $partyY)"
+                                        "Pinned field note at ($partyX, $partyY)$turnedOn"
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth().testTag("field_craft_add_note_btn"),
@@ -320,11 +352,14 @@ fun AtlasFieldCraftDialog(
                         2 -> {
                             OutlinedTextField(
                                 value = routeName,
-                                onValueChange = { routeName = it.take(28) },
+                                onValueChange = { routeName = it.take(28); routeNameDirty = true },
                                 label = { Text("Custom route name") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            if (!showRoutes) {
+                                Text("Routes layer is currently hidden — adding a route will turn it on.", style = MaterialTheme.typography.labelSmall, color = TacticalAmber)
+                            }
                             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AtlasRouteStyle.entries.forEach { s ->
                                     FilterChip(selected = routeStyle == s, onClick = { routeStyle = s }, label = { Text(s.label) })
@@ -346,10 +381,16 @@ fun AtlasFieldCraftDialog(
                                         difficultyLabel = "Normal",
                                         waypoints = listOf(TileCoord(partyX, partyY), end)
                                     )
+                                    routeNameDirty = false
                                     routeName = "Trail ${overlays.routes.size + 2}"
+                                    val turnedOn = if (!showRoutes) {
+                                        onToggleRoutes()
+                                        onEnsureLayerVisible("routes")
+                                        " (Routes layer enabled)"
+                                    } else ""
                                     onUpdateOverlays(
                                         overlays.copy(routes = (listOf(route) + overlays.routes).take(AtlasRegionOverlays.MAX_ROUTES)),
-                                        "Added ${route.style.label}: ${route.name}"
+                                        "Added ${route.style.label}: ${route.name}$turnedOn"
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth().testTag("field_craft_add_route_btn"),
@@ -385,11 +426,14 @@ fun AtlasFieldCraftDialog(
                         else -> {
                             OutlinedTextField(
                                 value = territoryName,
-                                onValueChange = { territoryName = it.take(28) },
+                                onValueChange = { territoryName = it.take(28); territoryNameDirty = true },
                                 label = { Text("Territory / faction zone") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            if (!showTerritories) {
+                                Text("Zones layer is currently hidden — adding a zone will turn it on.", style = MaterialTheme.typography.labelSmall, color = TacticalAmber)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 listOf(5, 8, 12, 16).forEach { rad ->
                                     FilterChip(selected = territoryRadius == rad, onClick = { territoryRadius = rad }, label = { Text("R$rad") })
@@ -417,10 +461,16 @@ fun AtlasFieldCraftDialog(
                                         centerY = partyY,
                                         radiusTiles = territoryRadius
                                     )
+                                    territoryNameDirty = false
                                     territoryName = "Zone ${overlays.territories.size + 2}"
+                                    val turnedOn = if (!showTerritories) {
+                                        onToggleTerritories()
+                                        onEnsureLayerVisible("territories")
+                                        " (Zones layer enabled)"
+                                    } else ""
                                     onUpdateOverlays(
                                         overlays.copy(territories = (listOf(zone) + overlays.territories).take(AtlasRegionOverlays.MAX_TERRITORIES)),
-                                        "Added territory zone: ${zone.name}"
+                                        "Added territory zone: ${zone.name}$turnedOn"
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth().testTag("field_craft_add_zone_btn"),

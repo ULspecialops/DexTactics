@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +73,7 @@ import com.example.domain.artworkUrlFor
 import com.example.ui.components.PokemonArtwork
 import com.example.ui.components.TypeBadge
 import com.example.ui.theme.DarkInk
+import com.example.ui.theme.IbmPlexMonoFontFamily
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.ScannerCyan
 import com.example.ui.theme.SensorCrimson
@@ -133,7 +133,7 @@ fun LocationDossierDialog(
                                     "${pin.category.label} · Lv.${pin.recommendedLevel} · (${pin.tileX}, ${pin.tileY})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SlateMuted,
-                                    fontFamily = FontFamily.Monospace
+                                    fontFamily = IbmPlexMonoFontFamily
                                 )
                             }
                         }
@@ -389,11 +389,47 @@ fun LocationDirectoryDialog(
                     }
                 }
 
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(entries, key = { "${it::class.simpleName}_${it.label}_${it.tileX}_${it.tileY}" }) { item ->
+                if (entries.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(3.dp),
+                        color = TacticalPanel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, TacticalBorder, RoundedCornerShape(3.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = SlateMuted, modifier = Modifier.size(24.dp))
+                            Text(
+                                text = "No matching locations",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = IceWhite
+                            )
+                            Text(
+                                text = if (query.isNotBlank()) "Try a different search term or filter." else "No discovered locations in this filter yet.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateMuted
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(
+                            items = entries,
+                            key = { idx, item ->
+                                when (item) {
+                                    is DirectoryEntry.PinItem -> "pin_${item.pin.id}"
+                                    is DirectoryEntry.RouteItem -> "route_${item.route.number}_${item.route.name}_${item.route.tileX}_${item.route.tileY}_$idx"
+                                }
+                            }
+                        ) { _, item ->
                         Surface(
                             shape = RoundedCornerShape(3.dp),
                             color = TacticalPanel,
@@ -440,10 +476,11 @@ fun LocationDirectoryDialog(
                                         }
                                     }
                                 }
-                                Text("(${item.tileX}, ${item.tileY})", style = MaterialTheme.typography.labelSmall, color = SlateMuted, fontFamily = FontFamily.Monospace)
+                                Text("(${item.tileX}, ${item.tileY})", style = MaterialTheme.typography.labelSmall, color = SlateMuted, fontFamily = IbmPlexMonoFontFamily)
                             }
                         }
                     }
+                }
                 }
             }
         }

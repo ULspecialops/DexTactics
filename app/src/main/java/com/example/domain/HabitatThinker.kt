@@ -223,7 +223,8 @@ object HabitatThinker {
     /** Summarizes a zone's trophic pyramid and flags real predator-prey / territorial warnings. */
     fun analyzeFoodChainAndWarnings(
         allRoster: List<PokemonSummary>,
-        climate: ZoneMicroClimate?
+        climate: ZoneMicroClimate?,
+        profileCache: Map<Int, SpeciesProfile>? = null
     ): Pair<FoodChainSummary, List<String>> {
         var foragers = 0
         var flocks = 0
@@ -236,7 +237,7 @@ object HabitatThinker {
         var apexName: String? = null
 
         for (p in allRoster) {
-            val prof = PokemonTaxonomy.classify(p)
+            val prof = profileCache?.get(p.id) ?: PokemonTaxonomy.classify(p)
             when (prof.role) {
                 EcologicalRole.FORAGER -> { foragers++; preyNames.add(p.displayName) }
                 EcologicalRole.FLOCK -> { flocks++; preyNames.add(p.displayName) }

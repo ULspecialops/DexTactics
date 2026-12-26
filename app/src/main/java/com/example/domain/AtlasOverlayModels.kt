@@ -142,7 +142,7 @@ object AtlasOverlayCodec {
         s.replace("\\", "\\\\")
             .replace("\n", "\\n")
             .replace("\t", "\\t")
-            .replace("#SEC#", "#_SEC_#")
+            .replace("#SEC#", "\\#SEC#")
 
     private fun unesc(s: String): String {
         val out = StringBuilder(s.length)
@@ -154,6 +154,7 @@ object AtlasOverlayCodec {
                     'n' -> { out.append('\n'); i += 2 }
                     't' -> { out.append('\t'); i += 2 }
                     '\\' -> { out.append('\\'); i += 2 }
+                    '#' -> { out.append('#'); i += 2 }
                     else -> { out.append(next); i += 2 }
                 }
             } else {

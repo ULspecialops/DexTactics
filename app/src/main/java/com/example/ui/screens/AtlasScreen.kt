@@ -53,14 +53,21 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,8 +76,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -97,7 +106,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -181,7 +189,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
-private enum class PinLayerFilter(val label: String) {
+internal enum class PinLayerFilter(val label: String) {
     ALL("All"),
     TOWNS("Settlements"),
     GYMS("Gyms"),
@@ -189,6 +197,31 @@ private enum class PinLayerFilter(val label: String) {
     ROUTES("Routes"),
     SECRETS("Secrets"),
     NOTES("Notes")
+}
+
+private const val ATLAS_CLOCK_PREFS = "dex_tactics_atlas_clock_v1"
+
+private fun loadPersistedWorldClock(context: android.content.Context, worldId: String?): WorldClockState {
+    if (worldId.isNullOrBlank()) return WorldClockState()
+    val prefs = context.applicationContext.getSharedPreferences(ATLAS_CLOCK_PREFS, android.content.Context.MODE_PRIVATE)
+    val hour = prefs.getInt("hour_$worldId", 10).coerceIn(0, 23)
+    val dayCount = prefs.getInt("day_$worldId", 1).coerceAtLeast(1)
+    return WorldClockState(hour = hour, dayCount = dayCount)
+}
+
+private fun savePersistedWorldClock(context: android.content.Context, worldId: String?, clock: WorldClockState) {
+    if (worldId.isNullOrBlank()) return
+    val prefs = context.applicationContext.getSharedPreferences(ATLAS_CLOCK_PREFS, android.content.Context.MODE_PRIVATE)
+    prefs.edit()
+        .putInt("hour_$worldId", clock.hour.coerceIn(0, 23))
+        .putInt("day_$worldId", clock.dayCount.coerceAtLeast(1))
+        .apply()
+}
+
+private fun parseQuestRewardDollars(rewardText: String): Int {
+    val beforeCurrency = rewardText.substringBefore('₽').trim()
+    val digits = beforeCurrency.filter { it.isDigit() }
+    return digits.toIntOrNull()?.coerceIn(0, 100_000) ?: 0
 }
 
 private enum class AtlasToolMode(val label: String) {
@@ -272,7 +305,7 @@ fun AtlasScreen(
     var showGenerateDialog by remember { mutableStateOf(false) }
     var gmView by remember { mutableStateOf(true) }
     var exportPendingJson by remember { mutableStateOf<String?>(null) }
-    var worldClock by remember { mutableStateOf(WorldClockState()) }
+    var worldClock by remember(activeWorldId) { mutableStateOf(loadPersistedWorldClock(context, activeWorldId)) }
     var perfMode by remember { mutableStateOf(DevicePerfDetector.loadPerfMode(context)) }
     var artStyle by remember { mutableStateOf(DevicePerfDetector.loadArtStyle(context)) }
     var overviewMode by remember { mutableStateOf(DevicePerfDetector.loadOverviewMode(context)) }
@@ -292,10 +325,15 @@ fun AtlasScreen(
     val perfProfile = remember(perfMode) { DevicePerfDetector.resolveForDevice(context, perfMode) }
     val apiLevel = remember { android.os.Build.VERSION.SDK_INT }
 
-    LaunchedEffect(worldClock.autoAdvance) {
+    fun updateWorldClock(next: WorldClockState) {
+        worldClock = next
+        savePersistedWorldClock(context, activeWorldId, next)
+    }
+
+    LaunchedEffect(worldClock.autoAdvance, activeWorldId) {
         while (worldClock.autoAdvance) {
             delay(8_000L)
-            worldClock = worldClock.advance(1)
+            updateWorldClock(worldClock.advance(1))
         }
     }
 
@@ -392,7 +430,7 @@ fun AtlasScreen(
                         artStyle = it
                         DevicePerfDetector.saveArtStyle(context, it)
                     },
-                    onUpdateClock = { worldClock = it },
+                    onUpdateClock = ::updateWorldClock,
                     onToggleGmView = { gmView = !gmView },
                     onBackToAtlas = { onSelectRegion(null) },
                     onUpsertPin = { onUpsertPin(activeWorld.id, it) },
@@ -461,7 +499,9 @@ fun AtlasScreen(
                     ambientAudioEnabled = ambientAudioEnabled,
                     onToggleAmbientAudio = onToggleAmbientAudio,
                     rivalArcStage = rivalArcStage,
-                    sfxEnabled = sfxEnabled
+                    sfxEnabled = sfxEnabled,
+                    chromeCollapsed = atlasChromeCollapsed,
+                    onToggleChromeCollapsed = { atlasChromeCollapsed = it }
                 )
             }
             activeWorld != null -> {
@@ -496,7 +536,7 @@ fun AtlasScreen(
                         planetMigrationRev++
                         onShowMessage("World synced to planetary latitude belts!")
                     },
-                    onUpdateClock = { worldClock = it },
+                    onUpdateClock = ::updateWorldClock,
                     onSyncWeatherToArena = { w ->
                         onSyncWeatherToArena(w)
                         onShowMessage("Arena weather set to ${w.arenaWeather.label}")
@@ -783,8 +823,12 @@ private fun RegionMapExplorer(
     ambientAudioEnabled: Boolean = false,
     onToggleAmbientAudio: () -> Unit = {},
     rivalArcStage: Int = 0,
-    sfxEnabled: Boolean = true
+    sfxEnabled: Boolean = true,
+    chromeCollapsed: Boolean = false,
+    onToggleChromeCollapsed: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val streamScope = rememberCoroutineScope()
     val regionPins = remember(world.pins, region.id) {
         world.pins.filter { it.regionId == region.id }
     }
@@ -816,96 +860,10 @@ private fun RegionMapExplorer(
 
     // Apply chunk cache byte budget whenever performance profile changes
     LaunchedEffect(perfProfile) {
-        ChunkedAtlasRenderer.applyBudget(perfProfile.maxChunkCacheBytes)
+        ChunkedAtlasRenderer.applyBudget(perfProfile)
     }
 
-    // Always-present opaque RGB_565 full-region base bitmap so NO box ever cuts off at any zoom
-    var fallbackBitmap by remember(region.id, darkTheme) { mutableStateOf<ImageBitmap?>(null) }
-    var miniMapBitmap by remember(region.id, activeLayer, darkTheme) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(region.id, region.seed, activeLayer, activeDerivedLayer, darkTheme) {
-        if (activeLayer == AtlasMapLayer.SURFACE) {
-            val base = RegionBitmapRenderer.renderOpaqueBaseCached(region, darkTheme)
-            fallbackBitmap = base
-            miniMapBitmap = RegionBitmapRenderer.renderPreviewCached(region, darkTheme)
-        } else {
-            miniMapBitmap = ChunkedAtlasRenderer.renderLayerMiniMap(region, activeDerivedLayer, activeLayer, darkTheme)
-        }
-    }
-
-    // Non-cancelling priority chunk streaming scheduler (panning/zooming never aborts in-flight chunks!)
-    val context = LocalContext.current
-    val streamScope = rememberCoroutineScope()
-    var chunkRevision by remember(region.id) { mutableIntStateOf(0) }
-    var visibleChunkCoords by remember(region.id) { mutableStateOf<List<ChunkCoord>>(emptyList()) }
-    val inFlightChunkKeys = remember(region.id, region.seed, activeLayer, darkTheme) { HashSet<String>() }
-    val liveActorPhase = remember(region.id) { mutableFloatStateOf(0f) }
-    var activeSeason by remember(region.id, clock.dayCount) {
-        mutableStateOf(com.example.domain.WorldSeason.forDay(clock.dayCount))
-    }
-
-    val foamEnabled = artStyle == AtlasArtStyle.PIXEL_DS && perfProfile.enableFoamFrames && perfProfile.enableLiveLoop
-    var foamFrame by remember(region.id) { mutableIntStateOf(0) }
-    LaunchedEffect(foamEnabled) {
-        if (!foamEnabled) {
-            foamFrame = 0
-            return@LaunchedEffect
-        }
-        while (true) {
-            delay(1_150L)
-            foamFrame = foamFrame xor 1
-        }
-    }
-
-    val regionPinSig = remember(regionPins) {
-        regionPins.fold(regionPins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
-    }
-    LaunchedEffect(region.id, region.seed, activeLayer, activeDerivedLayer, activeLod, darkTheme, perfProfile, visibleChunkCoords, regionPins.size, regionPinSig, artStyle, activeSeason, clock.timeOfDay) {
-        if (visibleChunkCoords.isEmpty()) return@LaunchedEffect
-        val rgb565 = perfProfile.useRgb565Chunks
-        for (cc in visibleChunkCoords) {
-            val key = ChunkedAtlasRenderer.keyFor(
-                region = region, layer = activeLayer, coord = cc, lod = activeLod,
-                pinCount = regionPins.size, darkTheme = darkTheme, rgb565 = rgb565,
-                artStyle = artStyle, season = activeSeason, timeOfDay = clock.timeOfDay,
-                foamFrame = 0, allowNightWindowGlow = perfProfile.allowNightWindowGlow,
-                pinSignature = regionPinSig
-            )
-            if (ChunkedAtlasRenderer.getIfCached(key) != null || !inFlightChunkKeys.add(key)) continue
-            val dlSnapshot = activeDerivedLayer
-            val layerSnapshot = activeLayer
-            val lodSnapshot = activeLod
-            val darkSnapshot = darkTheme
-            val profileSnapshot = perfProfile
-            val pinsSnapshot = regionPins
-            val styleSnapshot = artStyle
-            val seasonSnapshot = activeSeason
-            val todSnapshot = clock.timeOfDay
-            val foamSnapshot = if (foamEnabled) foamFrame else 0
-            streamScope.launch {
-                try {
-                    ChunkedAtlasRenderer.renderChunkCached(
-                        region = region,
-                        derivedLayer = dlSnapshot,
-                        pins = pinsSnapshot,
-                        layer = layerSnapshot,
-                        coord = cc,
-                        lod = lodSnapshot,
-                        darkTheme = darkSnapshot,
-                        profile = profileSnapshot,
-                        artStyle = styleSnapshot,
-                        season = seasonSnapshot,
-                        timeOfDay = todSnapshot,
-                        foamFrame = foamSnapshot
-                    )
-                    chunkRevision++
-                } finally {
-                    inFlightChunkKeys.remove(key)
-                }
-            }
-        }
-    }
-
-    // Multi-team persistent Atlas tokens (every saved team gets its own symbol, color & parked tile)
+    // Multi-team persistent Atlas tokens (declared above chunk loading so live token coords are always available!)
     val teamIds = remember(teams) { teams.map { it.id } }
     val teamNamesById = remember(teams) { teams.associate { it.id to it.name } }
     var teamTokens by remember(region.id, teamIds) {
@@ -964,15 +922,128 @@ private fun RegionMapExplorer(
     val pooledFog = remember(region.id, region.width, region.height, perfProfile.fogCellPx) {
         PooledFogSurface(region.width, region.height, cellPx = perfProfile.fogCellPx)
     }
-    LaunchedEffect(region.id, gmView, darkTheme, perfProfile.fogCellPx) {
-        pooledFog.syncFull(workingRegion, gmView, darkTheme)
-        fogRevision++
+    DisposableEffect(pooledFog) {
+        onDispose { pooledFog.dispose() }
+    }
+    LaunchedEffect(region.id, gmView, darkTheme, perfProfile.fogCellPx, pooledFog) {
+        if (!pooledFog.isDisposed) {
+            pooledFog.syncFull(workingRegion, gmView, darkTheme)
+            fogRevision++
+        }
     }
     val exploredPct = remember(region.id, fogRevision) {
         FogMask.exploredPercent(localFog, region.width * region.height)
     }
 
-    // Dynamic living world weather & rotating mass outbreaks
+    // Always-present opaque RGB_565 full-region base bitmap so NO box ever cuts off at any zoom
+    var fallbackBitmap by remember(region.id, darkTheme) { mutableStateOf<ImageBitmap?>(null) }
+    var miniMapBitmap by remember(region.id, activeLayer, darkTheme) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(region.id, region.seed, activeLayer, activeDerivedLayer, darkTheme) {
+        if (activeLayer == AtlasMapLayer.SURFACE) {
+            val base = RegionBitmapRenderer.renderOpaqueBaseCached(region, darkTheme)
+            fallbackBitmap = base
+            miniMapBitmap = RegionBitmapRenderer.renderPreviewCached(region, darkTheme)
+        } else {
+            miniMapBitmap = ChunkedAtlasRenderer.renderLayerMiniMap(region, activeDerivedLayer, activeLayer, darkTheme)
+        }
+    }
+
+    // Non-cancelling priority chunk streaming scheduler (panning/zooming never aborts in-flight chunks!)
+    var chunkRevision by remember(region.id) { mutableIntStateOf(0) }
+    var visibleChunkCoords by remember(region.id) { mutableStateOf<List<ChunkCoord>>(emptyList()) }
+    val inFlightChunkKeys = remember(region.id, region.seed, activeLayer, darkTheme) { HashSet<String>() }
+    val liveActorPhase = remember(region.id) { mutableFloatStateOf(0f) }
+    // Key activeSeason on region.id / world.id so manual cycling is not overwritten on day ticks
+    var activeSeason by remember(region.id, world.id) {
+        mutableStateOf(com.example.domain.WorldSeason.forDay(clock.dayCount))
+    }
+
+    // Live 2-frame animated shoreline foam, sparkles, waterfalls, smoke & wind sway
+    val foamEnabled = artStyle == AtlasArtStyle.PIXEL_DS &&
+        perfProfile.enableFoamFrames &&
+        perfProfile.enableLiveLoop &&
+        perfProfile.effectiveTierName != "Ultra Perf" &&
+        !reducedMotion
+    var foamFrame by remember(region.id) { mutableIntStateOf(0) }
+    LaunchedEffect(foamEnabled) {
+        if (!foamEnabled) {
+            foamFrame = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(1_150L)
+            foamFrame = foamFrame xor 1
+        }
+    }
+    val activeFoamForLoad = if (foamEnabled) foamFrame else 0
+
+    val regionPinSig = remember(regionPins) {
+        regionPins.fold(regionPins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
+    }
+    LaunchedEffect(
+        region.id, region.seed, activeLayer, activeDerivedLayer, activeLod, darkTheme,
+        perfProfile, visibleChunkCoords, regionPins.size, regionPinSig, artStyle,
+        activeSeason, clock.timeOfDay, activeFoamForLoad
+    ) {
+        if (visibleChunkCoords.isEmpty()) return@LaunchedEffect
+        val rgb565 = perfProfile.useRgb565Chunks
+        for (cc in visibleChunkCoords) {
+            val key = ChunkedAtlasRenderer.keyFor(
+                region = region, layer = activeLayer, coord = cc, lod = activeLod,
+                pinCount = regionPins.size, darkTheme = darkTheme, rgb565 = rgb565,
+                artStyle = artStyle, season = activeSeason, timeOfDay = clock.timeOfDay,
+                foamFrame = activeFoamForLoad, allowNightWindowGlow = perfProfile.allowNightWindowGlow,
+                pinSignature = regionPinSig
+            )
+            if (ChunkedAtlasRenderer.getIfCached(key) != null || !inFlightChunkKeys.add(key)) continue
+            val dlSnapshot = activeDerivedLayer
+            val layerSnapshot = activeLayer
+            val lodSnapshot = activeLod
+            val darkSnapshot = darkTheme
+            val profileSnapshot = perfProfile
+            val pinsSnapshot = regionPins
+            val styleSnapshot = artStyle
+            val seasonSnapshot = activeSeason
+            val todSnapshot = clock.timeOfDay
+            val foamSnapshot = activeFoamForLoad
+            streamScope.launch {
+                try {
+                    ChunkedAtlasRenderer.renderChunkCached(
+                        region = region,
+                        derivedLayer = dlSnapshot,
+                        pins = pinsSnapshot,
+                        layer = layerSnapshot,
+                        coord = cc,
+                        lod = lodSnapshot,
+                        darkTheme = darkSnapshot,
+                        profile = profileSnapshot,
+                        artStyle = styleSnapshot,
+                        season = seasonSnapshot,
+                        timeOfDay = todSnapshot,
+                        foamFrame = foamSnapshot
+                    )
+                    chunkRevision++
+                } finally {
+                    inFlightChunkKeys.remove(key)
+                }
+            }
+        }
+    }
+
+    // Painter state hoisted above ecologyMap so terrain edits rebuild habitat zones accurately
+    var showPainter by remember(region.id) { mutableStateOf(false) }
+    var paintTool by remember(region.id) { mutableStateOf(com.example.domain.MapPaintTool.RAISE_LAND) }
+    var paintShape by remember(region.id) { mutableStateOf(com.example.domain.MapPaintShape.BRUSH) }
+    var paintLineStart by remember(region.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var paintReticleTile by remember(region.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var paintBiome by remember(region.id) { mutableStateOf(TtrpgBiome.GRASSLAND) }
+    var paintRadius by remember(region.id) { mutableIntStateOf(1) }
+    var paintRevision by remember(region.id) { mutableIntStateOf(painterOverride?.revision ?: 0) }
+    val painterSession = remember(region.id) {
+        com.example.domain.MapPainterSession(region.width, region.height)
+    }
+
+    // Dynamic living world weather
     val effectiveWeather = remember(region.id, clock.hour, clock.dayCount, clock.lockedWeather) {
         WorldSimulationEngine.weatherForRegion(region, clock.hour, clock.dayCount, clock.lockedWeather)
     }
@@ -995,8 +1066,24 @@ private fun RegionMapExplorer(
         enabled = ambientAudioEnabled,
         profile = ambientProfile
     )
-    val outbreaks = remember(region.id, clock.hour / 6, clock.dayCount, allPokemon.size, world.allowedGenerations) {
-        WorldSimulationEngine.computeOutbreaks(world, region, clock.hour, clock.dayCount, allPokemon)
+
+    // Connected Biome Habitat Zones (invalidated cleanly by paintRevision, activeSeason & pin edits)
+    val ecologyMap = remember(region.id, region.seed, allPokemon.size, world.allowedGenerations, paintRevision, activeSeason, regionPins.size) {
+        HabitatZoneEngine.getOrBuild(
+            region = workingRegion,
+            allPokemon = allPokemon,
+            allowedGens = world.allowedGenerations,
+            season = activeSeason,
+            regionPins = regionPins
+        )
+    }
+
+    // Rotating mass outbreaks weighted by connected habitat zones
+    val outbreaks = remember(region.id, clock.hour / 6, clock.dayCount, allPokemon.size, world.allowedGenerations, ecologyMap) {
+        WorldSimulationEngine.computeOutbreaks(world, region, clock.hour, clock.dayCount, allPokemon, ecologyMap = ecologyMap)
+    }
+    val outbreakTiles = remember(outbreaks) {
+        outbreaks.mapTo(HashSet(outbreaks.size)) { WorldTravelPlanner.packTileKey(it.tileX, it.tileY) }
     }
 
     // Regional Quests, NPCs & Bounty Board (persisted inside world.gmNotes footer tag)
@@ -1009,12 +1096,7 @@ private fun RegionMapExplorer(
     }
     val activeQuestCount = remember(regionQuests) { regionQuests.count { it.status == QuestStatus.ACTIVE } }
 
-    // Connected Biome Habitat Zones (computed once per region & cached)
-    val ecologyMap = remember(region.id, region.seed, allPokemon.size, world.allowedGenerations) {
-        HabitatZoneEngine.getOrBuild(workingRegion, allPokemon, world.allowedGenerations)
-    }
-
-    // Live Roamer Alert state (surface top pill when weather/time aligns or party draws near)
+    // Live Roamer Alert state & overlay toggles
     var showHabitatZones by remember { mutableStateOf(false) }
     var showMigrations by remember(region.id) { mutableStateOf(false) }
     var showFactionBorders by remember(region.id) { mutableStateOf(false) }
@@ -1034,12 +1116,13 @@ private fun RegionMapExplorer(
             weather = effectiveWeather
         )
     }
-    val factionBorders = remember(workingRegion.id, regionPins, factions, clock.dayCount / 2) {
+    val factionBorders = remember(workingRegion.id, regionPins, factions, clock.dayCount / 2, activeWorldEvents) {
         com.example.domain.WorldEventsAndBordersEngine.computeFactionBorders(
             region = workingRegion,
             pins = regionPins,
             factions = factions,
-            dayCount = clock.dayCount
+            dayCount = clock.dayCount,
+            activeEvents = activeWorldEvents
         )
     }
     val pantheonAuraPins = remember(regionPins) {
@@ -1061,6 +1144,7 @@ private fun RegionMapExplorer(
     var layerFilter by remember { mutableStateOf(PinLayerFilter.ALL) }
     var showFilterStrip by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showLayersSheet by remember { mutableStateOf(false) }
     var showLayerMenu by remember { mutableStateOf(false) }
     var showQuestBoard by remember { mutableStateOf(false) }
     var showPerfDialog by remember { mutableStateOf(false) }
@@ -1071,6 +1155,9 @@ private fun RegionMapExplorer(
     var showClockDialog by remember(region.id) { mutableStateOf(false) }
     var showSpeciesFinder by remember(region.id) { mutableStateOf(false) }
     var finderPokemon by remember(region.id) { mutableStateOf<PokemonSummary?>(null) }
+    var pendingConfirmReroll by remember { mutableStateOf(false) }
+    var pendingConfirmRebuild by remember { mutableStateOf(false) }
+    var pendingDeletePin by remember { mutableStateOf<TtrpgPin?>(null) }
     val finderHit = remember(finderPokemon, region.id, regionPins, ecologyMap, activeRoamersForAlerts) {
         finderPokemon?.let { p ->
             com.example.domain.SpeciesFinderEngine.findInRegion(p.id, regionPins, ecologyMap, activeRoamersForAlerts)
@@ -1095,17 +1182,6 @@ private fun RegionMapExplorer(
     var activeDungeon by remember(region.id) { mutableStateOf<GeneratedDungeon?>(null) }
     var activeTownPin by remember(region.id) { mutableStateOf<TtrpgPin?>(null) }
     var showChronicle by remember(region.id) { mutableStateOf(false) }
-    var showPainter by remember(region.id) { mutableStateOf(false) }
-    var paintTool by remember(region.id) { mutableStateOf(com.example.domain.MapPaintTool.RAISE_LAND) }
-    var paintShape by remember(region.id) { mutableStateOf(com.example.domain.MapPaintShape.BRUSH) }
-    var paintLineStart by remember(region.id) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var paintReticleTile by remember(region.id) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var paintBiome by remember(region.id) { mutableStateOf(TtrpgBiome.GRASSLAND) }
-    var paintRadius by remember(region.id) { mutableIntStateOf(1) }
-    var paintRevision by remember(region.id) { mutableIntStateOf(painterOverride?.revision ?: 0) }
-    val painterSession = remember(region.id) {
-        com.example.domain.MapPainterSession(region.width, region.height)
-    }
     var showFieldCraft by remember(region.id) { mutableStateOf(false) }
     var regionOverlays by remember(region.id) {
         mutableStateOf(com.example.data.AtlasOverlayStore.load(context, region.id))
@@ -1118,21 +1194,46 @@ private fun RegionMapExplorer(
     var enablePinClustering by remember(region.id) { mutableStateOf(true) }
     var inspectedActor by remember(region.id) { mutableStateOf<LivingActorInspection?>(null) }
 
+    fun invalidatePaintedChunks(dirtyPacked: Set<Long>, centerTileX: Int? = null, centerTileY: Int? = null) {
+        val coords = if (dirtyPacked.isNotEmpty()) {
+            dirtyPacked.map { packed ->
+                ChunkCoord((packed ushr 32).toInt(), (packed and 0xFFFFFFFFL).toInt())
+            }
+        } else if (centerTileX != null && centerTileY != null) {
+            com.example.domain.MapPainterSession.dirtyChunkCoordsForTile(
+                tx = centerTileX,
+                ty = centerTileY,
+                regionW = region.width,
+                regionH = region.height,
+                chunkSize = perfProfile.chunkTileCount
+            )
+        } else emptyList()
+        if (coords.isNotEmpty()) {
+            ChunkedAtlasRenderer.invalidateChunkCoords(region.id, coords, includeNeighbors = true)
+        } else {
+            ChunkedAtlasRenderer.invalidateRegion(region.id)
+        }
+        RegionBitmapRenderer.invalidateRegion(region.id)
+        chunkRevision++
+        if (activeLayer == AtlasMapLayer.SURFACE) {
+            streamScope.launch {
+                fallbackBitmap = RegionBitmapRenderer.renderOpaqueBaseCached(region, darkTheme)
+                miniMapBitmap = RegionBitmapRenderer.renderPreviewCached(region, darkTheme)
+            }
+        }
+    }
+
     LaunchedEffect(painterOverride?.regionId, painterOverride?.revision) {
         if (painterOverride != null) {
             if (com.example.domain.MapPainterSession.applyOverride(region, painterOverride)) {
                 paintRevision = painterOverride.revision
-            }
-        }
-    }
-    LaunchedEffect(paintRevision) {
-        if (paintRevision > 0) {
-            ChunkedAtlasRenderer.invalidateRegion(region.id)
-            RegionBitmapRenderer.invalidateRegion(region.id)
-            chunkRevision++
-            if (activeLayer == AtlasMapLayer.SURFACE) {
-                fallbackBitmap = RegionBitmapRenderer.renderOpaqueBaseCached(region, darkTheme)
-                miniMapBitmap = RegionBitmapRenderer.renderPreviewCached(region, darkTheme)
+                ChunkedAtlasRenderer.invalidateRegion(region.id)
+                RegionBitmapRenderer.invalidateRegion(region.id)
+                chunkRevision++
+                if (activeLayer == AtlasMapLayer.SURFACE) {
+                    fallbackBitmap = RegionBitmapRenderer.renderOpaqueBaseCached(region, darkTheme)
+                    miniMapBitmap = RegionBitmapRenderer.renderPreviewCached(region, darkTheme)
+                }
             }
         }
     }
@@ -1168,10 +1269,12 @@ private fun RegionMapExplorer(
         partyX = nextPx
         partyY = nextPy
         val updated = region.copy(fogOfWar = nextFog, partyX = nextPx, partyY = nextPy)
-        if (pooledFog.needsFullSync(gmView, darkTheme)) {
-            pooledFog.syncFull(updated, gmView, darkTheme)
-        } else {
-            pooledFog.repaintDirty(updated, minX, minY, maxX, maxY)
+        if (!pooledFog.isDisposed) {
+            if (pooledFog.needsFullSync(gmView, darkTheme)) {
+                pooledFog.syncFull(updated, gmView, darkTheme)
+            } else {
+                pooledFog.repaintDirty(updated, minX, minY, maxX, maxY)
+            }
         }
         fogRevision++
         onUpdateExploration(nextFog, nextPx, nextPy)
@@ -1243,274 +1346,236 @@ private fun RegionMapExplorer(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Unified Slim Command Bar (less clutter, maximum map canvas)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(TacticalSurface)
-                .padding(horizontal = 4.dp, vertical = 0.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBackToAtlas) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to atlas", tint = IceWhite)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    region.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IceWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    "$exploredPct% · ${effectiveWeather.shortCode} · ${perfProfile.effectiveTierName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (gmView) TacticalAmber else TacticalEmerald,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            // Compact Layer Switcher Chip (Surface / Sky / Underground)
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = when (activeLayer) {
-                        AtlasMapLayer.SKY -> ScannerCyan.copy(alpha = 0.16f)
-                        AtlasMapLayer.UNDERGROUND -> TacticalAmber.copy(alpha = 0.16f)
-                        AtlasMapLayer.SURFACE -> TacticalPanel
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { showLayerMenu = true }
-                        .testTag("atlas_layer_switcher")
-                ) {
-                    Row(
-                        modifier = Modifier.height(48.dp).padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        // Unified Slim Command Bar (collapsible for full-map breathing room)
+        AnimatedVisibility(visible = !chromeCollapsed) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TacticalSurface)
+                    .padding(horizontal = 4.dp, vertical = 0.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBackToAtlas) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to atlas", tint = IceWhite)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        region.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IceWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "$exploredPct% · ${effectiveWeather.shortCode} · ${perfProfile.effectiveTierName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = IbmPlexMonoFontFamily,
+                        color = if (gmView) TacticalAmber else TacticalEmerald,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                // Compact Layer Switcher Chip (Surface / Sky / Underground)
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(3.dp),
+                        color = when (activeLayer) {
+                            AtlasMapLayer.SKY -> ScannerCyan.copy(alpha = 0.16f)
+                            AtlasMapLayer.UNDERGROUND -> TacticalAmber.copy(alpha = 0.16f)
+                            AtlasMapLayer.SURFACE -> TacticalPanel
+                        },
+                        border = BorderStroke(1.dp, TacticalBorder),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable { showLayerMenu = true }
+                            .testTag("atlas_layer_switcher")
                     ) {
-                        Icon(
-                            Icons.Rounded.Layers,
-                            contentDescription = "Switch map layer",
-                            tint = when (activeLayer) {
-                                AtlasMapLayer.SKY -> ScannerCyan
-                                AtlasMapLayer.UNDERGROUND -> TacticalAmber
-                                AtlasMapLayer.SURFACE -> IceWhite
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            activeLayer.code,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = IceWhite
-                        )
+                        Row(
+                            modifier = Modifier.height(48.dp).padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Layers,
+                                contentDescription = "Switch map layer",
+                                tint = when (activeLayer) {
+                                    AtlasMapLayer.SKY -> ScannerCyan
+                                    AtlasMapLayer.UNDERGROUND -> TacticalAmber
+                                    AtlasMapLayer.SURFACE -> IceWhite
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                activeLayer.code,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = IbmPlexMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = IceWhite
+                            )
+                        }
+                    }
+                    DropdownMenu(expanded = showLayerMenu, onDismissRequest = { showLayerMenu = false }) {
+                        AtlasMapLayer.entries.forEach { lyr ->
+                            DropdownMenuItem(
+                                text = { Text(lyr.label, fontFamily = IbmPlexMonoFontFamily, fontWeight = if (activeLayer == lyr) FontWeight.Bold else FontWeight.Normal) },
+                                onClick = {
+                                    activeLayer = lyr
+                                    showLayerMenu = false
+                                    inspectedTile = null
+                                    inspectedLayerTile = null
+                                }
+                            )
+                        }
                     }
                 }
-                DropdownMenu(expanded = showLayerMenu, onDismissRequest = { showLayerMenu = false }) {
-                    AtlasMapLayer.entries.forEach { lyr ->
+                // Compact Clock/Weather trigger
+                IconButton(onClick = { showClockDialog = true }, modifier = Modifier.testTag("atlas_clock_compact_btn")) {
+                    Icon(weatherIcon(effectiveWeather), contentDescription = "Clock & Weather (${clock.formattedClock})", tint = ScannerCyan)
+                }
+                // Quest & Bounty Board trigger with active badge
+                Box {
+                    IconButton(onClick = { showQuestBoard = true }, modifier = Modifier.testTag("atlas_quest_board_btn")) {
+                        Icon(Icons.AutoMirrored.Rounded.Assignment, contentDescription = "Quest & Bounty Board", tint = if (activeQuestCount > 0) TacticalAmber else IceWhite)
+                    }
+                    if (activeQuestCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(3.dp),
+                            color = SensorCrimson,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp)
+                        ) {
+                            Text(
+                                "$activeQuestCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                fontFamily = IbmPlexMonoFontFamily,
+                                color = DarkInk,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                // One-tap Full-Map Collapse toggle
+                IconButton(
+                    onClick = { onToggleChromeCollapsed(true) },
+                    modifier = Modifier.testTag("atlas_region_collapse_chrome_btn")
+                ) {
+                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Collapse UI for full map", tint = SlateMuted)
+                }
+                // Slim Categorized Overflow Menu
+                Box {
+                    IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.testTag("atlas_overflow_menu_btn")) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More map options", tint = SlateMuted)
+                    }
+                    DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
                         DropdownMenuItem(
-                            text = { Text(lyr.label, fontWeight = if (activeLayer == lyr) FontWeight.Bold else FontWeight.Normal) },
+                            text = { Text("Layers & Display", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, tint = ScannerCyan) },
+                            onClick = { showOverflowMenu = false; showLayersSheet = true },
+                            modifier = Modifier.testTag("atlas_menu_layers_display")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Search Directory", fontFamily = IbmPlexMonoFontFamily) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            onClick = { showOverflowMenu = false; showDirectory = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Species Finder", fontFamily = IbmPlexMonoFontFamily) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = ScannerCyan) },
+                            onClick = { showOverflowMenu = false; showSpeciesFinder = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Town Map", fontFamily = IbmPlexMonoFontFamily) },
+                            leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = ScannerCyan) },
                             onClick = {
-                                activeLayer = lyr
-                                showLayerMenu = false
-                                inspectedTile = null
-                                inspectedLayerTile = null
+                                showOverflowMenu = false
+                                val nearestTown = regionPins
+                                    .filter {
+                                        it.category == TtrpgPinCategory.TOWN ||
+                                            it.category == TtrpgPinCategory.CITY ||
+                                            it.category == TtrpgPinCategory.PORT
+                                    }
+                                    .minByOrNull { pin ->
+                                        val dx = pin.tileX - partyX
+                                        val dy = pin.tileY - partyY
+                                        dx * dx + dy * dy
+                                    }
+                                if (nearestTown != null) {
+                                    activeTownPin = nearestTown
+                                } else {
+                                    onShowMessage("No towns or cities in this region yet.")
+                                }
                             }
                         )
-                    }
-                }
-            }
-            // Compact Clock/Weather trigger
-            IconButton(onClick = { showClockDialog = true }, modifier = Modifier.testTag("atlas_clock_compact_btn")) {
-                Icon(weatherIcon(effectiveWeather), contentDescription = "Clock & Weather (${clock.formattedClock})", tint = ScannerCyan)
-            }
-            // Quest & Bounty Board trigger with active badge
-            Box {
-                IconButton(onClick = { showQuestBoard = true }, modifier = Modifier.testTag("atlas_quest_board_btn")) {
-                    Icon(Icons.AutoMirrored.Rounded.Assignment, contentDescription = "Quest & Bounty Board", tint = if (activeQuestCount > 0) TacticalAmber else IceWhite)
-                }
-                if (activeQuestCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = SensorCrimson,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp)
-                    ) {
-                        Text(
-                            "$activeQuestCount",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = DarkInk,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        DropdownMenuItem(
+                            text = { Text("Field Craft & Routes", fontFamily = IbmPlexMonoFontFamily) },
+                            leadingIcon = { Icon(Icons.Rounded.Explore, contentDescription = null, tint = TacticalEmerald) },
+                            onClick = { showOverflowMenu = false; showFieldCraft = true }
                         )
-                    }
-                }
-            }
-            // Overflow Menu (Directory, Filter Strip, GM View, Reset Zoom, Eco Mode)
-            Box {
-                IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.testTag("atlas_overflow_menu_btn")) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "More map options", tint = SlateMuted)
-                }
-                DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Search Directory") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        onClick = { showOverflowMenu = false; showDirectory = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showFilterStrip) "Hide Pin Filters" else "Show Pin Filters") },
-                        leadingIcon = { Icon(Icons.Rounded.FilterList, contentDescription = null) },
-                        onClick = { showOverflowMenu = false; showFilterStrip = !showFilterStrip }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Species Finder") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = ScannerCyan) },
-                        onClick = { showOverflowMenu = false; showSpeciesFinder = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Season: ${activeSeason.displayName} (tap to cycle)") },
-                        leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = TacticalAmber) },
-                        onClick = {
-                            activeSeason = activeSeason.next()
-                            onShowMessage("${activeSeason.displayName}: ${activeSeason.ecologyNote}")
-                            showOverflowMenu = false
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showHabitatZones) "Hide Habitat Borders" else "Show Habitat Borders") },
-                        leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = TacticalEmerald) },
-                        onClick = { showOverflowMenu = false; showHabitatZones = !showHabitatZones }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showMigrations) "Hide Migration Paths" else "Show Migration Paths") },
-                        leadingIcon = { Icon(Icons.Rounded.Explore, contentDescription = null, tint = ScannerCyan) },
-                        onClick = { showOverflowMenu = false; showMigrations = !showMigrations }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showFactionBorders) "Hide Faction Borders" else "Show Faction Borders") },
-                        leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = TacticalAmber) },
-                        onClick = { showOverflowMenu = false; showFactionBorders = !showFactionBorders }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showWonders) "Hide Natural Wonders" else "Show Natural Wonders") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ScannerCyan) },
-                        onClick = { showOverflowMenu = false; showWonders = !showWonders }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showWeatherFx) "Disable Weather FX" else "Enable Weather FX") },
-                        leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null, tint = TacticalEmerald) },
-                        onClick = { showOverflowMenu = false; showWeatherFx = !showWeatherFx }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (gmView) "Switch to Player View" else "Switch to GM View") },
-                        leadingIcon = { Icon(if (gmView) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = null) },
-                        onClick = { showOverflowMenu = false; onToggleGmView() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Reset Zoom") },
-                        leadingIcon = { Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null) },
-                        onClick = { showOverflowMenu = false; scale = 1f; pan = Offset.Zero }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Style: ${artStyle.shortLabel} (tap to toggle)") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ScannerCyan) },
-                        onClick = {
-                            val next = artStyle.next()
-                            onUpdateArtStyle(next)
-                            onShowMessage("Map style: ${next.label}")
-                            showOverflowMenu = false
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Perf & Style: ${perfProfile.effectiveTierName}") },
-                        leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null, tint = TacticalEmerald) },
-                        onClick = { showOverflowMenu = false; showPerfDialog = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (ambientAudioEnabled) "Ambient Audio: ON (${ambientProfile.label})" else "Ambient Audio: OFF") },
-                        leadingIcon = {
-                            Icon(
-                                if (ambientAudioEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
-                                contentDescription = null,
-                                tint = if (ambientAudioEnabled) ScannerCyan else SlateMuted
-                            )
-                        },
-                        onClick = {
-                            onToggleAmbientAudio()
-                            showOverflowMenu = false
-                        },
-                        modifier = Modifier.testTag("atlas_ambient_audio_toggle")
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Journal & Groups") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Assignment, contentDescription = null, tint = TacticalAmber) },
-                        onClick = { showOverflowMenu = false; showChronicle = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Reroll Names") },
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = ScannerCyan) },
-                        onClick = { showOverflowMenu = false; onRerollWorldNames() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Rebuild Ecology & Sets") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = TacticalEmerald) },
-                        onClick = { showOverflowMenu = false; onRebuildWorldEcology() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showPainter) "Close Map Painter" else "Map Painter") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = TacticalAmber) },
-                        onClick = { showOverflowMenu = false; showPainter = !showPainter; paintLineStart = null; paintReticleTile = null }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Field Craft & Routes") },
-                        leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = TacticalEmerald) },
-                        onClick = { showOverflowMenu = false; showFieldCraft = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Town Map") },
-                        leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = ScannerCyan) },
-                        onClick = {
-                            showOverflowMenu = false
-                            activeTownPin = regionPins.firstOrNull {
-                                it.category == TtrpgPinCategory.TOWN || it.category == TtrpgPinCategory.CITY || it.category == TtrpgPinCategory.PORT
-                            } ?: regionPins.firstOrNull()
-                            if (activeTownPin == null) onShowMessage("No towns in this region yet.")
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Export Crisp PNG Map") },
-                        leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null, tint = TacticalEmerald) },
-                        onClick = {
-                            showOverflowMenu = false
-                            streamScope.launch(Dispatchers.Default) {
-                                val res = com.example.ui.map.AtlasPngExporter.saveRegionPng(
-                                    context = context,
-                                    region = workingRegion,
-                                    pins = regionPins,
-                                    season = activeSeason,
-                                    timeOfDay = clock.timeOfDay,
-                                    darkTheme = darkTheme
-                                )
-                                withContext(Dispatchers.Main) {
-                                    res.onSuccess { uri ->
-                                        onShowMessage("Saved PNG map to Pictures/DexTactics!")
-                                        runCatching {
-                                            com.example.ui.map.AtlasPngExporter.launchShareSheet(context, uri, "${region.name} Atlas")
+                        DropdownMenuItem(
+                            text = { Text("Journal & Groups", fontFamily = IbmPlexMonoFontFamily) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Assignment, contentDescription = null, tint = TacticalAmber) },
+                            onClick = { showOverflowMenu = false; showChronicle = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export Crisp PNG Map", fontFamily = IbmPlexMonoFontFamily) },
+                            leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null, tint = TacticalEmerald) },
+                            onClick = {
+                                showOverflowMenu = false
+                                streamScope.launch(Dispatchers.Default) {
+                                    val res = com.example.ui.map.AtlasPngExporter.saveRegionPng(
+                                        context = context,
+                                        region = workingRegion,
+                                        pins = regionPins,
+                                        season = activeSeason,
+                                        timeOfDay = clock.timeOfDay,
+                                        darkTheme = darkTheme
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        res.onSuccess { uri ->
+                                            onShowMessage("Saved PNG map to Pictures/DexTactics!")
+                                            runCatching {
+                                                com.example.ui.map.AtlasPngExporter.launchShareSheet(context, uri, "${region.name} Atlas")
+                                            }
+                                        }.onFailure { err ->
+                                            onShowMessage("PNG export failed: ${err.message}")
                                         }
-                                    }.onFailure { err ->
-                                        onShowMessage("PNG export failed: ${err.message}")
                                     }
                                 }
                             }
+                        )
+                        if (gmView) {
+                            HorizontalDivider(color = TacticalBorder)
+                            if (activeLayer == AtlasMapLayer.SURFACE) {
+                                DropdownMenuItem(
+                                    text = { Text(if (showPainter) "Close Map Painter" else "GM: Map Painter", fontFamily = IbmPlexMonoFontFamily, color = TacticalAmber) },
+                                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = TacticalAmber) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showPainter = !showPainter
+                                        paintLineStart = null
+                                        paintReticleTile = null
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("GM: Reroll Names", fontFamily = IbmPlexMonoFontFamily, color = TacticalAmber) },
+                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TacticalAmber) },
+                                onClick = { showOverflowMenu = false; pendingConfirmReroll = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("GM: Rebuild Ecology & Sets", fontFamily = IbmPlexMonoFontFamily, color = TacticalAmber) },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = TacticalAmber) },
+                                onClick = { showOverflowMenu = false; pendingConfirmRebuild = true }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
 
         // Docked GM Map Painter Toolbar
-        AnimatedVisibility(visible = showPainter && activeLayer == AtlasMapLayer.SURFACE) {
+        AnimatedVisibility(visible = !chromeCollapsed && showPainter && activeLayer == AtlasMapLayer.SURFACE) {
             AtlasMapPainterBar(
                 activeTool = paintTool,
                 paintBiome = paintBiome,
@@ -1527,6 +1592,7 @@ private fun RegionMapExplorer(
                         if (!region.fogOfWar.contentEquals(localFog)) {
                             commitExplorationDirty(region.fogOfWar.copyOf(), partyX, partyY, 0, 0, region.width - 1, region.height - 1)
                         }
+                        invalidatePaintedChunks(dirty)
                         paintRevision++
                     }
                 },
@@ -1537,6 +1603,7 @@ private fun RegionMapExplorer(
                         if (!region.fogOfWar.contentEquals(localFog)) {
                             commitExplorationDirty(region.fogOfWar.copyOf(), partyX, partyY, 0, 0, region.width - 1, region.height - 1)
                         }
+                        invalidatePaintedChunks(dirty)
                         paintRevision++
                     }
                 },
@@ -1551,6 +1618,9 @@ private fun RegionMapExplorer(
                     showPainter = false
                     paintLineStart = null
                     paintReticleTile = null
+                    ChunkedAtlasRenderer.invalidateRegion(region.id)
+                    RegionBitmapRenderer.invalidateRegion(region.id)
+                    chunkRevision++
                 },
                 onClose = { showPainter = false; paintLineStart = null; paintReticleTile = null },
                 paintShape = paintShape,
@@ -1560,7 +1630,7 @@ private fun RegionMapExplorer(
         }
 
         // Collapsible Layer Filter Chips (hidden by default for clean canvas!)
-        AnimatedVisibility(visible = showFilterStrip && activeLayer == AtlasMapLayer.SURFACE) {
+        AnimatedVisibility(visible = !chromeCollapsed && showFilterStrip && activeLayer == AtlasMapLayer.SURFACE) {
             Row(
                 modifier = Modifier.fillMaxWidth().background(TacticalSurface).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1572,7 +1642,7 @@ private fun RegionMapExplorer(
         }
 
         // Contextual banners
-        AnimatedVisibility(visible = toolMode == AtlasToolMode.FOG && gmView) {
+        AnimatedVisibility(visible = !chromeCollapsed && toolMode == AtlasToolMode.FOG && gmView) {
             Row(
                 modifier = Modifier.fillMaxWidth().background(TacticalPanel).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1594,12 +1664,12 @@ private fun RegionMapExplorer(
                 }) { Text("Reset") }
             }
         }
-        AnimatedVisibility(visible = toolMode == AtlasToolMode.PIN) {
+        AnimatedVisibility(visible = !chromeCollapsed && toolMode == AtlasToolMode.PIN) {
             Box(modifier = Modifier.fillMaxWidth().background(SensorCrimson.copy(alpha = 0.14f)).padding(horizontal = 14.dp, vertical = 6.dp)) {
                 Text("Tap any tile to drop a custom GM pin.", style = MaterialTheme.typography.labelMedium, color = SensorCrimson, fontWeight = FontWeight.SemiBold)
             }
         }
-        AnimatedVisibility(visible = toolMode == AtlasToolMode.TRAVEL && activePlan == null) {
+        AnimatedVisibility(visible = !chromeCollapsed && toolMode == AtlasToolMode.TRAVEL && activePlan == null) {
             Box(modifier = Modifier.fillMaxWidth().background(ScannerCyan.copy(alpha = 0.14f)).padding(horizontal = 14.dp, vertical = 6.dp)) {
                 Text("Tap any destination tile to plan a route from the Party Token.", style = MaterialTheme.typography.labelMedium, color = ScannerCyan, fontWeight = FontWeight.SemiBold)
             }
@@ -1685,7 +1755,7 @@ private fun RegionMapExplorer(
                 onConsumeHabitatFocus()
             }
 
-            // Up-to-date gesture state refs eliminate stale closures during fast pinch/pan
+            // Up-to-date gesture state refs eliminate stale closures & keep pointerInput(region.id) rock-steady
             val latestScale by rememberUpdatedState(scale)
             val latestPan by rememberUpdatedState(pan)
             val latestImgLeft by rememberUpdatedState(imgLeft)
@@ -1706,6 +1776,57 @@ private fun RegionMapExplorer(
             val latestPaintBiome by rememberUpdatedState(paintBiome)
             val latestPaintRadius by rememberUpdatedState(paintRadius)
             val latestLocalFog by rememberUpdatedState(localFog)
+            val latestPartyX by rememberUpdatedState(partyX)
+            val latestPartyY by rememberUpdatedState(partyY)
+            val latestVisiblePins by rememberUpdatedState(visiblePins)
+            val latestRegionPins by rememberUpdatedState(regionPins)
+            val latestToolMode by rememberUpdatedState(toolMode)
+            val latestFogRevealMode by rememberUpdatedState(fogRevealMode)
+            val latestFogBrushRadius by rememberUpdatedState(fogBrushRadius)
+            val latestOutbreaks by rememberUpdatedState(outbreaks)
+            val latestOutbreakTiles by rememberUpdatedState(outbreakTiles)
+            val latestRulerPoints by rememberUpdatedState(rulerPoints)
+            val latestEcologyMap by rememberUpdatedState(ecologyMap)
+            val latestWorkingRegion by rememberUpdatedState(workingRegion)
+            val latestWorld by rememberUpdatedState(world)
+            val latestAllPokemon by rememberUpdatedState(allPokemon)
+            val latestOnShowMessage by rememberUpdatedState(onShowMessage)
+
+            // World/tile-space pin clustering (re-clusters ONLY on pin/zoom bucket change, NEVER on pan!)
+            val selectedPinId = dossierPin?.id ?: editingPin?.first?.id
+            val clusteringActive = activeLayer == AtlasMapLayer.SURFACE && enablePinClustering && scale < 1.95f && visiblePins.size >= 4
+            val clusterScaleBucket = (scale * 4f).toInt().coerceAtLeast(1)
+            val tileClusters = remember(clusteringActive, visiblePins, clusterScaleBucket, baseDrawW, region.width, selectedPinId) {
+                if (!clusteringActive) emptyList()
+                else {
+                    val approxTileW = (baseDrawW * (clusterScaleBucket / 4f)) / region.width.coerceAtLeast(1)
+                    val cellTiles = (64f / approxTileW.coerceAtLeast(4f)).coerceIn(3f, 20f)
+                    com.example.domain.AtlasPinClusterer.clusterInTileSpace(
+                        pins = visiblePins,
+                        cellTiles = cellTiles,
+                        selectedPinId = selectedPinId
+                    )
+                }
+            }
+            val hiddenPinIds = remember(tileClusters) {
+                if (tileClusters.isEmpty()) emptySet()
+                else {
+                    val set = HashSet<String>(tileClusters.size * 3)
+                    for (c in tileClusters) {
+                        for (m in c.members) set.add(m.id)
+                    }
+                    set
+                }
+            }
+            val projectedClusters = remember(tileClusters, imgLeft, imgTop, tileW, tileH) {
+                if (tileClusters.isEmpty()) emptyList()
+                else tileClusters.map { c ->
+                    c.copy(
+                        screenX = imgLeft + (c.centerTileX + 0.5f) * tileW,
+                        screenY = imgTop + (c.centerTileY + 0.5f) * tileH
+                    )
+                }
+            }
 
             // Layer 1 & 2: Opaque Full-Region Base + Seamless Edge-Snapped Chunks + Dirty-Rect Fog
             Canvas(
@@ -1731,7 +1852,7 @@ private fun RegionMapExplorer(
                             pan = Offset(next.panX, next.panY)
                         }
                     }
-                    .pointerInput(region.id, visiblePins, toolMode, fogRevealMode, fogBrushRadius, partyX, partyY, outbreaks, rulerPoints, ecologyMap, activeLayer, workingRegion, world, allPokemon, teamTokens, selectedTeamId) {
+                    .pointerInput(region.id) {
                         detectTapGestures { tap ->
                             val curLeft = latestImgLeft
                             val curTop = latestImgTop
@@ -1741,6 +1862,18 @@ private fun RegionMapExplorer(
                             val curHour = latestClockHour
                             val curWeather = latestWeather
                             val curGm = latestGmView
+                            val curPx = latestPartyX
+                            val curPy = latestPartyY
+                            val curRegion = latestWorkingRegion
+                            val curWorld = latestWorld
+                            val curPokemon = latestAllPokemon
+                            val curOutbreaks = latestOutbreaks
+                            val curOutbreakTiles = latestOutbreakTiles
+                            val curEcology = latestEcologyMap
+                            val curVisiblePins = latestVisiblePins
+                            val curToolMode = latestToolMode
+                            val curFog = latestLocalFog
+                            val curMsg = latestOnShowMessage
                             val phase = liveActorPhase.floatValue
                             val tx = ((tap.x - curLeft) / curTileW).toInt()
                             val ty = ((tap.y - curTop) / curTileH).toInt()
@@ -1751,8 +1884,8 @@ private fun RegionMapExplorer(
                                 val curRadius = latestPaintRadius
                                 val isFogTool = curTool == com.example.domain.MapPaintTool.FOG_CLEAR ||
                                     curTool == com.example.domain.MapPaintTool.FOG_HIDE
-                                if (isFogTool && latestLocalFog.size == region.fogOfWar.size) {
-                                    latestLocalFog.copyInto(region.fogOfWar)
+                                if (isFogTool && curFog.size == region.fogOfWar.size) {
+                                    curFog.copyInto(region.fogOfWar)
                                 }
                                 paintReticleTile = tx to ty
                                 val dirty = when (curShape) {
@@ -1764,7 +1897,7 @@ private fun RegionMapExplorer(
                                         val start = latestPaintLineStart
                                         if (start == null) {
                                             paintLineStart = tx to ty
-                                            onShowMessage("Line start ($tx,$ty) — tap end tile")
+                                            curMsg("Line start ($tx,$ty) — tap end tile")
                                             emptySet()
                                         } else {
                                             paintLineStart = null
@@ -1773,22 +1906,24 @@ private fun RegionMapExplorer(
                                     }
                                 }
                                 if (dirty.isNotEmpty()) {
-                                    if (isFogTool || !region.fogOfWar.contentEquals(latestLocalFog)) {
-                                        commitExplorationDirty(region.fogOfWar.copyOf(), partyX, partyY, 0, 0, region.width - 1, region.height - 1)
+                                    if (isFogTool || !region.fogOfWar.contentEquals(curFog)) {
+                                        commitExplorationDirty(region.fogOfWar.copyOf(), curPx, curPy, 0, 0, region.width - 1, region.height - 1)
                                     }
+                                    invalidatePaintedChunks(dirty, tx, ty)
                                     paintRevision++
-                                    onShowMessage("Painted ${curTool.label} (${curShape.label}) at ($tx,$ty)")
+                                    curMsg("Painted ${curTool.label} (${curShape.label}) at ($tx,$ty)")
                                 }
                                 return@detectTapGestures
                             }
-                            when (toolMode) {
+                            when (curToolMode) {
                                 AtlasToolMode.FOG -> {
                                     if (curGm && region.inBounds(tx, ty)) {
-                                        val next = FogMask.paintCircle(localFog, region.width, region.height, tx, ty, fogBrushRadius, fogRevealMode)
+                                        val br = latestFogBrushRadius
+                                        val next = FogMask.paintCircle(curFog, region.width, region.height, tx, ty, br, latestFogRevealMode)
                                         commitExplorationDirty(
-                                            next, partyX, partyY,
-                                            tx - fogBrushRadius - 1, ty - fogBrushRadius - 1,
-                                            tx + fogBrushRadius + 1, ty + fogBrushRadius + 1
+                                            next, curPx, curPy,
+                                            tx - br - 1, ty - br - 1,
+                                            tx + br + 1, ty + br + 1
                                         )
                                     }
                                 }
@@ -1803,20 +1938,28 @@ private fun RegionMapExplorer(
                                     if (hitToken != null) {
                                         selectTeamToken(hitToken, focusCamera = false)
                                         val tName = latestTeamNames[hitToken.teamId] ?: "PARTY"
-                                        onShowMessage("Selected $tName (${hitToken.symbol.displayName})")
+                                        curMsg("Selected $tName (${hitToken.symbol.displayName})")
                                         return@detectTapGestures
                                     }
                                     if (region.inBounds(tx, ty)) {
-                                        val plan = WorldTravelPlanner.planRoute(workingRegion, partyX, partyY, tx, ty, weather = effectiveWeather)
+                                        val plan = WorldTravelPlanner.planRoute(
+                                            region = curRegion,
+                                            startX = curPx,
+                                            startY = curPy,
+                                            destX = tx,
+                                            destY = ty,
+                                            weather = curWeather,
+                                            outbreakTiles = curOutbreakTiles
+                                        )
                                         if (plan != null) {
                                             activePlan = plan
                                             planStepIdx = 0
-                                        } else onShowMessage("No reachable path to that tile.")
+                                        } else curMsg("No reachable path to that tile.")
                                     }
                                 }
                                 AtlasToolMode.RULER -> {
                                     if (region.inBounds(tx, ty)) {
-                                        rulerPoints = rulerPoints + RulerPoint(tx, ty)
+                                        rulerPoints = latestRulerPoints + RulerPoint(tx, ty)
                                     }
                                 }
                                 AtlasToolMode.PIN -> {
@@ -1846,24 +1989,24 @@ private fun RegionMapExplorer(
                                     if (hitToken != null) {
                                         selectTeamToken(hitToken, focusCamera = false)
                                         val tName = latestTeamNames[hitToken.teamId] ?: "PARTY"
-                                        onShowMessage("Selected $tName (${hitToken.symbol.displayName})")
+                                        curMsg("Selected $tName (${hitToken.symbol.displayName})")
                                         return@detectTapGestures
                                     }
                                     // 1. Check outbreak tap (Surface only)
                                     if (curLayer == AtlasMapLayer.SURFACE) {
-                                        val hitOb = outbreaks.firstOrNull { ob ->
+                                        val hitOb = curOutbreaks.firstOrNull { ob ->
                                             val ox = curLeft + (ob.tileX + 0.5f) * curTileW
                                             val oy = curTop + (ob.tileY + 0.5f) * curTileH
                                             hypot((tap.x - ox).toDouble(), (tap.y - oy).toDouble()) <= 40.0
                                         }
-                                        if (hitOb != null && (curGm || workingRegion.isExplored(hitOb.tileX, hitOb.tileY))) {
+                                        if (hitOb != null && (curGm || curRegion.isExplored(hitOb.tileX, hitOb.tileY))) {
                                             inspectedActor = LivingActorInspection.Outbreak(hitOb)
                                             return@detectTapGestures
                                         }
                                     }
                                     // 2. Check live Roaming Legendary tap using EXACT rendered phase
                                     if (curLayer == AtlasMapLayer.SURFACE && curGm) {
-                                        val roamers = WorldSimulationEngine.computeRoamers(world, workingRegion, curHour, phase, allPokemon, curWeather, ecologyMap)
+                                        val roamers = WorldSimulationEngine.computeRoamers(curWorld, curRegion, curHour, phase, curPokemon, curWeather, curEcology)
                                         val hitRoamer = roamers.firstOrNull { r ->
                                             val rx = curLeft + r.curX * curTileW
                                             val ry = curTop + r.curY * curTileH
@@ -1876,7 +2019,7 @@ private fun RegionMapExplorer(
                                     }
                                     // 3. Check POI pin tap
                                     if (curLayer == AtlasMapLayer.SURFACE) {
-                                        val hit = visiblePins.minByOrNull { pin ->
+                                        val hit = curVisiblePins.minByOrNull { pin ->
                                             val px = curLeft + (pin.tileX + 0.5f) * curTileW
                                             val py = curTop + (pin.tileY + 0.5f) * curTileH
                                             hypot((tap.x - px).toDouble(), (tap.y - py).toDouble())
@@ -1897,7 +2040,7 @@ private fun RegionMapExplorer(
                                     }
                                     // 4. Check live Ferry tap using EXACT rendered phase
                                     if (curLayer == AtlasMapLayer.SURFACE) {
-                                        val ferries = WorldSimulationEngine.computeRegionFerries(region, regionPins, curHour, phase)
+                                        val ferries = WorldSimulationEngine.computeRegionFerries(region, latestRegionPins, curHour, phase)
                                         val hitFerry = ferries.firstOrNull { v ->
                                             val fx = curLeft + v.curX * curTileW
                                             val fy = curTop + v.curY * curTileH
@@ -1944,7 +2087,8 @@ private fun RegionMapExplorer(
                             region = region, layer = activeLayer, coord = cc, lod = activeLod,
                             pinCount = regionPins.size, darkTheme = darkTheme, rgb565 = rgb565,
                             artStyle = artStyle, season = activeSeason, timeOfDay = clock.timeOfDay,
-                            foamFrame = activeFoam, pinSignature = regionPinSig
+                            foamFrame = activeFoam, allowNightWindowGlow = perfProfile.allowNightWindowGlow,
+                            pinSignature = regionPinSig
                         )
                         // Fallback to frame 0 during brief 2-frame foam transitions so no chunk flickers!
                         val chunkImg = ChunkedAtlasRenderer.getIfCached(key)
@@ -1954,7 +2098,8 @@ private fun RegionMapExplorer(
                                         region = region, layer = activeLayer, coord = cc, lod = activeLod,
                                         pinCount = regionPins.size, darkTheme = darkTheme, rgb565 = rgb565,
                                         artStyle = artStyle, season = activeSeason, timeOfDay = clock.timeOfDay,
-                                        foamFrame = 0, pinSignature = regionPinSig
+                                        foamFrame = 0, allowNightWindowGlow = perfProfile.allowNightWindowGlow,
+                                        pinSignature = regionPinSig
                                     )
                                 )
                             } else null)
@@ -1973,7 +2118,7 @@ private fun RegionMapExplorer(
                     }
                 }
                 // Surface Fog of War dirty-rect bitmap
-                if (activeLayer == AtlasMapLayer.SURFACE && fogRevision >= 0) {
+                if (activeLayer == AtlasMapLayer.SURFACE && fogRevision >= 0 && !pooledFog.isDisposed) {
                     drawImage(
                         image = pooledFog.imageBitmap,
                         dstOffset = IntOffset(imgLeft.roundToInt(), imgTop.roundToInt()),
@@ -2016,7 +2161,8 @@ private fun RegionMapExplorer(
                 artStyle = artStyle,
                 teamTokens = teamTokens,
                 selectedTeamId = selectedTeamId,
-                teamNamesById = teamNamesById
+                teamNamesById = teamNamesById,
+                hiddenPinIds = hiddenPinIds
             )
 
             // Layer 3.5: Custom Routes, Territory Zones, Migrations, Breadcrumbs, Campsites, Quick Notes, Reticle & Line Anchor
@@ -2060,40 +2206,28 @@ private fun RegionMapExplorer(
                     showFactionBorders = showFactionBorders,
                     showWeatherFx = showWeatherFx,
                     ecoLite = perfProfile.effectiveTierName == "Eco Lite",
-                    reducedMotion = reducedMotion
+                    reducedMotion = reducedMotion,
+                    weatherParticleCap = if (perfProfile.effectiveTierName == "Ultra Perf" || !showWeatherFx) 0 else perfProfile.weatherParticleCap,
+                    pixelSnap = artStyle == AtlasArtStyle.PIXEL_DS
                 )
             }
 
-            // Layer 3.6: Zoom-adaptive Pin Cluster Badges (wide zoom only, splits smoothly on tap)
-            if (activeLayer == AtlasMapLayer.SURFACE && enablePinClustering && scale < 1.95f && visiblePins.size >= 4) {
-                val clusters = remember(visiblePins, tileW, tileH, imgLeft, imgTop, scale) {
-                    com.example.domain.AtlasPinClusterer.cluster(
-                        pins = visiblePins,
-                        tileW = tileW,
-                        tileH = tileH,
-                        imgLeft = imgLeft,
-                        imgTop = imgTop,
-                        scale = scale,
-                        cellPx = 64f,
-                        splitThresholdScale = 1.95f
-                    ).filterIsInstance<com.example.domain.AtlasPinClusterItem.Cluster>()
-                }
-                clusters.forEach { cluster ->
-                    AtlasPinClusterBadge(
-                        cluster = cluster,
-                        onClick = {
-                            focusTile(
-                                cluster.centerTileX.toInt().coerceIn(0, region.width - 1),
-                                cluster.centerTileY.toInt().coerceIn(0, region.height - 1),
-                                (scale + 1.0f).coerceIn(2.15f, 3.6f)
-                            )
-                        }
-                    )
-                }
+            // Layer 3.6: Keyed Zoom-adaptive Pin Cluster Badges (computed in world/tile space, projected per frame)
+            if (projectedClusters.isNotEmpty()) {
+                AtlasPinClusterOverlay(
+                    clusters = projectedClusters,
+                    onClusterClick = { cluster ->
+                        focusTile(
+                            cluster.centerTileX.toInt().coerceIn(0, region.width - 1),
+                            cluster.centerTileY.toInt().coerceIn(0, region.height - 1),
+                            (scale + 1.0f).coerceIn(2.15f, 3.6f)
+                        )
+                    }
+                )
             }
 
             // Floating HUD: Pixel Compass Rose + Dynamic Scale Bar (shifts right when D-pad is active)
-            val dpadVisible = manualControlEnabled && activePlan == null && toolMode != AtlasToolMode.RULER
+            val dpadVisible = !chromeCollapsed && manualControlEnabled && activePlan == null && toolMode != AtlasToolMode.RULER
             CompassRoseAndScaleBar(
                 tileScreenPx = tileW,
                 artStyle = artStyle,
@@ -2107,7 +2241,7 @@ private fun RegionMapExplorer(
             // Floating HUD Top-Left: Mini-Map (compact, single corner widget — no duplicate clock pill!)
             AtlasMiniMap(
                 previewBitmap = miniMapBitmap,
-                fogBitmap = if (activeLayer == AtlasMapLayer.SURFACE && fogRevision >= 0) pooledFog.imageBitmap else null,
+                fogBitmap = if (activeLayer == AtlasMapLayer.SURFACE && fogRevision >= 0 && !pooledFog.isDisposed) pooledFog.imageBitmap else null,
                 regionWidth = region.width,
                 regionHeight = region.height,
                 partyX = partyX,
@@ -2125,8 +2259,71 @@ private fun RegionMapExplorer(
                 selectedTeamId = selectedTeamId
             )
 
+            // Floating Coordinate Readout Pill for INSPECT / RULER / PIN modes
+            if (!chromeCollapsed && (toolMode == AtlasToolMode.INSPECT || toolMode == AtlasToolMode.RULER || toolMode == AtlasToolMode.PIN)) {
+                val readout = when (toolMode) {
+                    AtlasToolMode.RULER -> "RULER · ${rulerPoints.size} PTS"
+                    AtlasToolMode.PIN -> "PIN · TAP TILE"
+                    else -> "($partyX,$partyY) · ${workingRegion.biomeAt(partyX, partyY).shortLabel}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(3.dp),
+                    color = TacticalSurface.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, TacticalBorder),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                        .testTag("atlas_coord_readout_pill")
+                ) {
+                    Text(
+                        text = readout,
+                        fontFamily = IbmPlexMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when (toolMode) {
+                            AtlasToolMode.PIN -> SensorCrimson
+                            AtlasToolMode.RULER -> TacticalAmber
+                            else -> IceWhite
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Floating Expand UI Pill when full-map collapse mode is active
+            if (chromeCollapsed) {
+                Surface(
+                    shape = RoundedCornerShape(3.dp),
+                    color = TacticalSurface.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, ScannerCyan.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .clickable { onToggleChromeCollapsed(false) }
+                        .testTag("atlas_region_expand_chrome_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = ScannerCyan, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "SHOW UI",
+                            fontFamily = IbmPlexMonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IceWhite
+                        )
+                    }
+                }
+            }
+
             // Live Roamer Sighting Alert Pill (top-right, 1-tap focus to live roamer location)
-            if (activeLayer == AtlasMapLayer.SURFACE && topRoamerAlert != null) {
+            if (!chromeCollapsed && activeLayer == AtlasMapLayer.SURFACE && topRoamerAlert != null) {
                 Surface(
                     shape = RoundedCornerShape(3.dp),
                     color = TacticalSurface.copy(alpha = 0.94f),
@@ -2223,7 +2420,15 @@ private fun RegionMapExplorer(
                     summary = rulerSummary,
                     onConvertToRoute = {
                         val dest = rulerPoints.lastOrNull() ?: return@RulerMeasurementBar
-                        val plan = WorldTravelPlanner.planRoute(workingRegion, partyX, partyY, dest.x, dest.y, weather = effectiveWeather)
+                        val plan = WorldTravelPlanner.planRoute(
+                            region = workingRegion,
+                            startX = partyX,
+                            startY = partyY,
+                            destX = dest.x,
+                            destY = dest.y,
+                            weather = effectiveWeather,
+                            outbreakTiles = outbreakTiles
+                        )
                         if (plan != null) {
                             activePlan = plan
                             planStepIdx = 0
@@ -2352,7 +2557,8 @@ private fun RegionMapExplorer(
                         val ny = partyY + dy
                         if (!region.inBounds(nx, ny)) return@VirtualDpad
                         val targetBiome = region.biomeAt(nx, ny)
-                        if (!freeRoamFly && targetBiome.isWater) {
+                        val isBridge = region.roadAt(nx, ny) == 2
+                        if (!freeRoamFly && targetBiome.isWater && !isBridge) {
                             onShowMessage("Water ahead (${targetBiome.displayName}) — toggle FLY to cross!")
                             return@VirtualDpad
                         }
@@ -2372,6 +2578,8 @@ private fun RegionMapExplorer(
                                         activeTownPin = nearbyPin
                                     nearbyPin.category == TtrpgPinCategory.DUNGEON ->
                                         activeDungeon = DungeonGenerator.generateDungeon(nearbyPin, workingRegion, allPokemon, world.allowedGenerations)
+                                    nearbyPin.category in setOf(TtrpgPinCategory.GM_NOTE, TtrpgPinCategory.QUEST) ->
+                                        editingPin = nearbyPin to false
                                     else -> dossierPin = nearbyPin
                                 }
                             }
@@ -2397,7 +2605,7 @@ private fun RegionMapExplorer(
         }
 
         // DS-styled Team Token Roster Strip (select which squad to control; parked teams stay on map)
-        if ((manualControlEnabled || teamTokens.size > 1) && teamTokens.isNotEmpty()) {
+        AnimatedVisibility(visible = !chromeCollapsed && (manualControlEnabled || teamTokens.size > 1) && teamTokens.isNotEmpty()) {
             val iconPath = remember { Path() }
             Surface(
                 color = TacticalSurface,
@@ -2420,30 +2628,31 @@ private fun RegionMapExplorer(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             teamTokens.forEach { tok ->
-                                val isSel = tok.teamId == selectedTeamId
-                                val tokCol = Color(tok.colorArgb)
-                                val rawName = teamNamesById[tok.teamId] ?: "PARTY"
-                                val label = if (rawName.length > 10) rawName.take(9) + "…" else rawName
-                                Surface(
-                                    shape = RoundedCornerShape(3.dp),
-                                    color = if (isSel) tokCol.copy(alpha = 0.24f) else TacticalPanel,
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        if (isSel) 1.5.dp else 1.dp,
-                                        if (isSel) TacticalAmber else TacticalBorder
-                                    ),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .clickable {
-                                            selectTeamToken(tok, focusCamera = true)
-                                        }
-                                        .testTag("atlas_team_token_${tok.teamId}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.height(44.dp).padding(horizontal = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                key(tok.teamId) {
+                                    val isSel = tok.teamId == selectedTeamId
+                                    val tokCol = Color(tok.colorArgb)
+                                    val rawName = teamNamesById[tok.teamId] ?: "PARTY"
+                                    val label = if (rawName.length > 10) rawName.take(9) + "…" else rawName
+                                    Surface(
+                                        shape = RoundedCornerShape(3.dp),
+                                        color = if (isSel) tokCol.copy(alpha = 0.24f) else TacticalPanel,
+                                        border = BorderStroke(
+                                            if (isSel) 1.5.dp else 1.dp,
+                                            if (isSel) TacticalAmber else TacticalBorder
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .clickable {
+                                                selectTeamToken(tok, focusCamera = true)
+                                            }
+                                            .testTag("atlas_team_token_${tok.teamId}")
                                     ) {
-                                        val frameColor = if (isSel) TacticalAmber else Color(0xFFF8FAFC)
+                                        Row(
+                                            modifier = Modifier.height(48.dp).padding(horizontal = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val frameColor = if (isSel) TacticalAmber else Color(0xFFF8FAFC)
                                         Canvas(modifier = Modifier.size(20.dp)) {
                                             drawRect(
                                                 color = frameColor,
@@ -2467,25 +2676,26 @@ private fun RegionMapExplorer(
                                                 color = Color.White,
                                                 scratchPath = iconPath
                                             )
-                                        }
-                                        Column(verticalArrangement = Arrangement.Center) {
-                                            Text(
-                                                label,
-                                                fontFamily = IbmPlexMonoFontFamily,
-                                                fontSize = 10.sp,
-                                                lineHeight = 11.sp,
-                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isSel) IceWhite else SlateMuted,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                "${tok.tileX},${tok.tileY}",
-                                                fontFamily = IbmPlexMonoFontFamily,
-                                                fontSize = 9.sp,
-                                                lineHeight = 10.sp,
-                                                color = if (isSel) TacticalAmber else SlateMuted.copy(alpha = 0.8f),
-                                                maxLines = 1
-                                            )
+                                            }
+                                            Column(verticalArrangement = Arrangement.Center) {
+                                                Text(
+                                                    label,
+                                                    fontFamily = IbmPlexMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 11.sp,
+                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSel) IceWhite else SlateMuted,
+                                                    maxLines = 1
+                                                )
+                                                Text(
+                                                    "${tok.tileX},${tok.tileY}",
+                                                    fontFamily = IbmPlexMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    lineHeight = 10.sp,
+                                                    color = if (isSel) TacticalAmber else SlateMuted.copy(alpha = 0.8f),
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2497,14 +2707,14 @@ private fun RegionMapExplorer(
                             Surface(
                                 shape = RoundedCornerShape(3.dp),
                                 color = TacticalPanel,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, TacticalBorder),
+                                border = BorderStroke(1.dp, TacticalBorder),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(3.dp))
                                     .clickable { cycleSelectedTokenColor() }
                                     .testTag("atlas_cycle_color_btn")
                             ) {
                                 Row(
-                                    modifier = Modifier.height(44.dp).padding(horizontal = 7.dp),
+                                    modifier = Modifier.height(48.dp).padding(horizontal = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -2527,14 +2737,14 @@ private fun RegionMapExplorer(
                             Surface(
                                 shape = RoundedCornerShape(3.dp),
                                 color = TacticalPanel,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, TacticalBorder),
+                                border = BorderStroke(1.dp, TacticalBorder),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(3.dp))
                                     .clickable { cycleSelectedTokenSymbol() }
                                     .testTag("atlas_cycle_symbol_btn")
                             ) {
                                 Row(
-                                    modifier = Modifier.height(44.dp).padding(horizontal = 7.dp),
+                                    modifier = Modifier.height(48.dp).padding(horizontal = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -2565,12 +2775,13 @@ private fun RegionMapExplorer(
         }
 
         // Bottom Mode Dock (PAD / FLY / Inspect / Travel / Ruler / Fog / Pin)
-        Surface(color = TacticalSurface, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        AnimatedVisibility(visible = !chromeCollapsed) {
+            Surface(color = TacticalSurface, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 Surface(
                     shape = RoundedCornerShape(3.dp),
                     color = if (manualControlEnabled) TacticalAmber.copy(alpha = 0.20f) else Color.Transparent,
@@ -2654,6 +2865,7 @@ private fun RegionMapExplorer(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -2674,10 +2886,17 @@ private fun RegionMapExplorer(
             quests = regionQuests,
             shinyMode = shinyMode,
             onSetStatus = { q, nextStatus ->
+                val prevStatus = questStatuses[q.id] ?: q.status
                 val updated = questStatuses.toMutableMap()
                 updated[q.id] = nextStatus
                 questStatuses = updated
                 onUpdateWorldNotes(RegionalQuestEngine.encodeIntoWorldNotes(world.gmNotes, updated))
+                if (nextStatus == QuestStatus.COMPLETED && prevStatus != QuestStatus.COMPLETED) {
+                    val rewardDollars = parseQuestRewardDollars(q.rewardText)
+                    if (rewardDollars > 0) {
+                        onGrantDollars?.invoke(rewardDollars)
+                    }
+                }
                 onShowMessage(
                     when (nextStatus) {
                         QuestStatus.ACTIVE -> "Accepted: ${q.title}"
@@ -3020,7 +3239,7 @@ private fun RegionMapExplorer(
             initialPin = pin,
             isNew = isNew,
             onSave = { updated -> onUpsertPin(updated); editingPin = null },
-            onDelete = if (!isNew) { { onDeletePin(pin.id); editingPin = null } } else null,
+            onDelete = if (!isNew) { { pendingDeletePin = pin } } else null,
             onOpenPokemon = { id -> editingPin = null; onOpenPokemonDossier(id) },
             onBattlePokemon = { id, lv -> editingPin = null; onSendEncounterToArena(id, lv, effectiveWeather) },
             onExploreDungeon = if (canExplore) {
@@ -3039,6 +3258,161 @@ private fun RegionMapExplorer(
                 }
             },
             onDismiss = { editingPin = null }
+        )
+    }
+
+    if (showLayersSheet) {
+        AtlasLayersSheet(
+            regionName = region.name,
+            activeLayerLabel = activeLayer.label,
+            perfTierName = perfProfile.effectiveTierName,
+            artStyle = artStyle,
+            activeSeason = activeSeason,
+            gmView = gmView,
+            showHabitatZones = showHabitatZones,
+            showMigrations = showMigrations,
+            showFactionBorders = showFactionBorders,
+            showWonders = showWonders,
+            showWeatherFx = showWeatherFx,
+            enablePinClustering = enablePinClustering,
+            showFilterStrip = showFilterStrip,
+            layerFilter = layerFilter,
+            ambientAudioEnabled = ambientAudioEnabled,
+            ambientProfileLabel = ambientProfile.label,
+            onToggleHabitatZones = { showHabitatZones = !showHabitatZones },
+            onToggleMigrations = { showMigrations = !showMigrations },
+            onToggleFactionBorders = { showFactionBorders = !showFactionBorders },
+            onToggleWonders = { showWonders = !showWonders },
+            onToggleWeatherFx = { showWeatherFx = !showWeatherFx },
+            onTogglePinClustering = { enablePinClustering = !enablePinClustering },
+            onToggleFilterStrip = { showFilterStrip = !showFilterStrip },
+            onToggleGmView = onToggleGmView,
+            onSelectPinFilter = { layerFilter = it },
+            onCycleSeason = {
+                activeSeason = activeSeason.next()
+                onShowMessage("${activeSeason.displayName}: ${activeSeason.ecologyNote}")
+            },
+            onCycleArtStyle = {
+                val next = artStyle.next()
+                onUpdateArtStyle(next)
+                onShowMessage("Map style: ${next.label}")
+            },
+            onOpenPerfDialog = { showPerfDialog = true },
+            onToggleAmbientAudio = onToggleAmbientAudio,
+            onResetZoom = { scale = 1f; pan = Offset.Zero },
+            onDismiss = { showLayersSheet = false }
+        )
+    }
+
+    if (pendingConfirmReroll) {
+        AlertDialog(
+            onDismissRequest = { pendingConfirmReroll = false },
+            containerColor = TacticalSurface,
+            shape = RoundedCornerShape(4.dp),
+            icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = TacticalAmber) },
+            title = {
+                Text("Reroll World Names?", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold, color = IceWhite)
+            },
+            text = {
+                Text(
+                    "This replaces generated settlement, gym, and landmark names across ${world.name}. Manual edits may be overwritten.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateLight
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingConfirmReroll = false
+                        onRerollWorldNames()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TacticalAmber, contentColor = DarkInk),
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("REROLL", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirmReroll = false }, modifier = Modifier.height(48.dp)) {
+                    Text("CANCEL", fontFamily = IbmPlexMonoFontFamily, color = SlateMuted)
+                }
+            }
+        )
+    }
+
+    if (pendingConfirmRebuild) {
+        AlertDialog(
+            onDismissRequest = { pendingConfirmRebuild = false },
+            containerColor = TacticalSurface,
+            shape = RoundedCornerShape(4.dp),
+            icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = TacticalAmber) },
+            title = {
+                Text("Rebuild Ecology & Sets?", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold, color = IceWhite)
+            },
+            text = {
+                Text(
+                    "This regenerates biome habitat zones and legendary shrine sets across ${world.name}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateLight
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingConfirmRebuild = false
+                        onRebuildWorldEcology()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TacticalAmber, contentColor = DarkInk),
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("REBUILD", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirmRebuild = false }, modifier = Modifier.height(48.dp)) {
+                    Text("CANCEL", fontFamily = IbmPlexMonoFontFamily, color = SlateMuted)
+                }
+            }
+        )
+    }
+
+    pendingDeletePin?.let { pinToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePin = null },
+            containerColor = TacticalSurface,
+            shape = RoundedCornerShape(4.dp),
+            icon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = SensorCrimson) },
+            title = {
+                Text("Delete Pin?", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold, color = IceWhite)
+            },
+            text = {
+                Text(
+                    "Remove \"${pinToDelete.title}\" from ${region.name}? This cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateLight
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeletePin = null
+                        editingPin = null
+                        onDeletePin(pinToDelete.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = DarkInk),
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("DELETE", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePin = null }, modifier = Modifier.height(48.dp)) {
+                    Text("CANCEL", fontFamily = IbmPlexMonoFontFamily, color = SlateMuted)
+                }
+            }
         )
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -34,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +55,7 @@ import com.example.domain.GymLeagueNodeModel
 import com.example.domain.NuzlockeEncounterModel
 import com.example.domain.NuzlockeEncounterStatus
 import com.example.domain.NuzlockeRunModel
+import com.example.domain.NuzlockeRunStatus
 import com.example.domain.PokemonSummary
 import com.example.ui.components.SectionEyebrow
 import com.example.ui.components.TacticalPanelCard
@@ -87,17 +90,64 @@ fun NuzlockeAndLeagueSection(
     onToggleLeagueCleared: (GymLeagueNodeModel) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeRun = runs.firstOrNull()
+    val activeRun = remember(runs) {
+        runs.firstOrNull { it.status == NuzlockeRunStatus.ACTIVE } ?: runs.firstOrNull()
+    }
     val activeEncounters = remember(encounters, activeRun) {
         if (activeRun == null) emptyList() else encounters.filter { it.runId == activeRun.id }
     }
-    val deadEncounters = activeEncounters.filter { it.status == NuzlockeEncounterStatus.DEAD }
+    val deadEncounters = remember(activeEncounters) {
+        activeEncounters.filter { it.status == NuzlockeEncounterStatus.DEAD }
+    }
     val activeLevelCap = remember(leagueNodes) { GymLeagueEngine.nextLevelCap(leagueNodes) }
 
     var newRouteName by remember { mutableStateOf("Route 1") }
-    var newSpeciesName by remember { mutableStateOf("Pidgey") }
+    var newSpeciesName by remember { mutableStateOf("") }
     var newNickname by remember { mutableStateOf("") }
+    var speciesError by remember { mutableStateOf<String?>(null) }
+    var showDeleteRunConfirm by remember { mutableStateOf(false) }
     var showGraveyard by remember { mutableStateOf(false) }
+
+    val speciesSuggestions = remember(allPokemon, newSpeciesName) {
+        val q = newSpeciesName.trim().lowercase()
+        if (q.length < 2) emptyList()
+        else if (allPokemon.any { it.displayName.equals(newSpeciesName.trim(), ignoreCase = true) }) emptyList()
+        else allPokemon.filter { it.displayName.lowercase().startsWith(q) }.take(4)
+            .ifEmpty { allPokemon.filter { it.displayName.lowercase().contains(q) }.take(4) }
+    }
+
+    if (showDeleteRunConfirm && activeRun != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteRunConfirm = false },
+            containerColor = TacticalSurface,
+            shape = RoundedCornerShape(4.dp),
+            title = { Text("Delete Nuzlocke Run?", color = IceWhite, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"${activeRun.name}\" and its logged route encounters? This cannot be undone.",
+                    color = SlateMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteRun(activeRun.id)
+                        showDeleteRunConfirm = false
+                    },
+                    shape = RoundedCornerShape(3.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = DarkInk)
+                ) {
+                    Text("DELETE", fontFamily = SilkscreenFontFamily, fontSize = 10.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteRunConfirm = false }) {
+                    Text("Cancel", color = ScannerCyan)
+                }
+            }
+        )
+    }
 
     @Composable
     fun NuzlockePane(paneMod: Modifier) {
@@ -141,7 +191,7 @@ fun NuzlockeAndLeagueSection(
                                         color = TacticalAmber
                                     )
                                 }
-                                IconButton(onClick = { onDeleteRun(activeRun.id) }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                                IconButton(onClick = { showDeleteRunConfirm = true }, modifier = Modifier.minimumInteractiveComponentSize()) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Delete run", tint = SlateMuted)
                                 }
                             }
@@ -160,26 +210,70 @@ fun NuzlockeAndLeagueSection(
                             if (!showGraveyard) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedTextField(value = newRouteName, onValueChange = { newRouteName = it }, label = { Text("Route") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = newSpeciesName, onValueChange = { newSpeciesName = it }, label = { Text("Species") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(
+                                        value = newSpeciesName,
+                                        onValueChange = {
+                                            newSpeciesName = it
+                                            speciesError = null
+                                        },
+                                        label = { Text("Species") },
+                                        isError = speciesError != null,
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (speciesError != null) {
+                                    Text(
+                                        text = speciesError.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SensorCrimson,
+                                        fontFamily = IbmPlexMonoFontFamily
+                                    )
+                                }
+                                if (speciesSuggestions.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        speciesSuggestions.forEach { s ->
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    newSpeciesName = s.displayName
+                                                    speciesError = null
+                                                },
+                                                label = { Text(s.displayName, fontSize = 11.sp) },
+                                                shape = RoundedCornerShape(3.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(value = newNickname, onValueChange = { newNickname = it }, label = { Text("Nickname") }, singleLine = true, modifier = Modifier.weight(1f))
                                     Button(
                                         onClick = {
-                                            val match = allPokemon.firstOrNull { it.displayName.equals(newSpeciesName.trim(), ignoreCase = true) }
-                                            onSaveEncounter(
-                                                NuzlockeEncounterModel(
-                                                    runId = activeRun.id,
-                                                    routeKey = newRouteName.trim().lowercase().replace(" ", "_"),
-                                                    routeLabel = newRouteName.trim().ifBlank { "Route" },
-                                                    pokemonId = match?.id ?: 16,
-                                                    speciesName = match?.displayName ?: newSpeciesName.trim().ifBlank { "Encounter" },
-                                                    nickname = newNickname.trim(),
-                                                    status = NuzlockeEncounterStatus.CAUGHT,
-                                                    caughtLevel = (activeLevelCap - 4).coerceIn(2, 100)
+                                            val trimmed = newSpeciesName.trim()
+                                            val match = allPokemon.firstOrNull { it.displayName.equals(trimmed, ignoreCase = true) }
+                                            if (match == null) {
+                                                speciesError = if (trimmed.isBlank()) {
+                                                    "Enter a Pokémon species name."
+                                                } else {
+                                                    "Species \"$trimmed\" not found in Dex."
+                                                }
+                                            } else {
+                                                speciesError = null
+                                                onSaveEncounter(
+                                                    NuzlockeEncounterModel(
+                                                        runId = activeRun.id,
+                                                        routeKey = newRouteName.trim().lowercase().replace(" ", "_"),
+                                                        routeLabel = newRouteName.trim().ifBlank { "Route" },
+                                                        pokemonId = match.id,
+                                                        speciesName = match.displayName,
+                                                        nickname = newNickname.trim(),
+                                                        status = NuzlockeEncounterStatus.CAUGHT,
+                                                        caughtLevel = (activeLevelCap - 4).coerceIn(2, 100)
+                                                    )
                                                 )
-                                            )
-                                            newNickname = ""
+                                                newNickname = ""
+                                                newSpeciesName = ""
+                                            }
                                         },
                                         shape = RoundedCornerShape(3.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = TacticalEmerald, contentColor = DarkInk),

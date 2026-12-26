@@ -48,10 +48,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -61,6 +63,7 @@ import com.example.domain.DungeonTile
 import com.example.domain.GeneratedDungeon
 import com.example.domain.LeaderPokemonSlot
 import com.example.ui.theme.DarkInk
+import com.example.ui.theme.IbmPlexMonoFontFamily
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.ScannerCyan
 import com.example.ui.theme.SensorCrimson
@@ -71,6 +74,56 @@ import com.example.ui.theme.TacticalEmerald
 import com.example.ui.theme.TacticalPanel
 import com.example.ui.theme.TacticalSurface
 import kotlin.math.min
+
+private const val HEX_CHARS = "0123456789abcdef"
+
+private fun encodeFloorFogHex(fogByFloor: Map<Int, BooleanArray>, floorCount: Int): String {
+    return buildString {
+        for (f in 0 until floorCount) {
+            if (f > 0) append('|')
+            val arr = fogByFloor[f] ?: continue
+            var nibble = 0
+            var bit = 0
+            for (i in arr.indices) {
+                if (arr[i]) nibble = nibble or (1 shl bit)
+                bit++
+                if (bit == 4) {
+                    append(HEX_CHARS[nibble])
+                    nibble = 0
+                    bit = 0
+                }
+            }
+            if (bit > 0) append(HEX_CHARS[nibble])
+        }
+    }
+}
+
+private fun decodeFloorFogHex(
+    encoded: String,
+    floors: List<com.example.domain.DungeonFloor>
+): MutableMap<Int, BooleanArray> {
+    val map = mutableMapOf<Int, BooleanArray>()
+    if (encoded.isBlank()) return map
+    val parts = encoded.split('|')
+    for (f in floors.indices) {
+        val hex = parts.getOrNull(f).orEmpty()
+        if (hex.isBlank()) continue
+        val floor = floors[f]
+        val arr = BooleanArray(floor.width * floor.height)
+        for (ci in hex.indices) {
+            val v = hex[ci].digitToIntOrNull(16) ?: continue
+            val base = ci * 4
+            for (b in 0 until 4) {
+                val idx = base + b
+                if (idx < arr.size && ((v shr b) and 1) == 1) {
+                    arr[idx] = true
+                }
+            }
+        }
+        map[f] = arr
+    }
+    return map
+}
 
 /**
  * Interactive procedural multi-floor Dungeon / Cave / Shrine explorer dialog.
@@ -92,13 +145,20 @@ fun DungeonExplorerDialog(
     onUseBagMedicineOnTeam: ((itemKey: String, teamId: Long, memberId: Long) -> String)? = null,
     onUseEscapeRope: (() -> Unit)? = null,
     onConsumeFieldItem: (String) -> Boolean = { false },
-    sfxEnabled: Boolean = true
+    sfxEnabled: Boolean = true,
+    onBossDefeated: (() -> Unit)? = null
 ) {
-    var floorIdx by remember(dungeon.pinId) { mutableIntStateOf(initialProgress?.floorIndex ?: 0) }
+    val haptic = LocalHapticFeedback.current
+    var floorIdx by remember(dungeon.pinId) { mutableIntStateOf(initialProgress?.floorIndex?.coerceIn(0, dungeon.floors.lastIndex) ?: 0) }
     val floor = dungeon.floors[floorIdx.coerceIn(0, dungeon.floors.lastIndex)]
 
-    // Per-floor player coordinates, keys, puzzles & fog state
-    val fogByFloor = remember(dungeon.pinId) { mutableStateMapOf<Int, BooleanArray>() }
+    // Per-floor player coordinates, keys, puzzles, boss & fog state
+    val fogByFloor = remember(dungeon.pinId) {
+        mutableStateMapOf<Int, BooleanArray>().apply {
+            val decoded = decodeFloorFogHex(initialProgress?.revealedFogHex.orEmpty(), dungeon.floors)
+            putAll(decoded)
+        }
+    }
     val openedChests = remember(dungeon.pinId) {
         mutableStateMapOf<String, Boolean>().apply {
             initialProgress?.openedChestsCsv?.split(',')
@@ -123,6 +183,7 @@ fun DungeonExplorerDialog(
             initialProgress?.activatedSwitchesCsv?.split(',')?.filter { it.isNotBlank() }?.forEach { put(it, true) }
         }
     }
+    var bossDefeated by remember(dungeon.pinId) { mutableStateOf(initialProgress?.bossDefeated ?: false) }
     var keysHeld by remember(dungeon.pinId) { mutableIntStateOf(initialProgress?.keysHeld ?: 0) }
     var playerX by remember(dungeon.pinId) {
         mutableIntStateOf(
@@ -134,10 +195,10 @@ fun DungeonExplorerDialog(
             if (initialProgress != null) initialProgress.playerY.coerceIn(0, floor.height - 1) else floor.entranceY
         )
     }
-    var revealAll by remember { mutableStateOf(gmView) }
+    var revealAll by remember(gmView) { mutableStateOf(gmView) }
     var showBagDrawer by remember { mutableStateOf(false) }
-    var statusText by remember(floorIdx) {
-        mutableStateOf("Tap any lit room tile to move & explore ${floor.label}.")
+    var statusText by remember(dungeon.pinId) {
+        mutableStateOf("Tap any lit room tile or use the D-Pad to explore ${floor.label}.")
     }
 
     fun persistProgress() {
@@ -156,7 +217,9 @@ fun DungeonExplorerDialog(
                 keysHeld = keysHeld,
                 unlockedDoorsCsv = unlockedDoors.keys.joinToString(","),
                 openedChestsCsv = mergedChestsAndKeys,
-                activatedSwitchesCsv = activatedSwitches.keys.joinToString(",")
+                activatedSwitchesCsv = activatedSwitches.keys.joinToString(","),
+                revealedFogHex = encodeFloorFogHex(fogByFloor, dungeon.floors.size),
+                bossDefeated = bossDefeated
             )
         )
     }
@@ -179,6 +242,148 @@ fun DungeonExplorerDialog(
     }
 
     val bossVisible = revealAll || currentFog[floor.index(floor.exitX, floor.exitY)]
+    val nearBoss = floor.tileAt(playerX, playerY) == DungeonTile.BOSS || (
+        (-1..1).any { dy ->
+            (-1..1).any { dx ->
+                floor.inBounds(playerX + dx, playerY + dy) &&
+                    floor.tileAt(playerX + dx, playerY + dy) == DungeonTile.BOSS
+            }
+        }
+    )
+
+    fun stepToTile(tx: Int, ty: Int) {
+        if (!floor.inBounds(tx, ty)) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
+            return
+        }
+        val tile = floor.tileAt(tx, ty)
+        val doorKey = "${floorIdx}_${tx}_${ty}"
+        val isLockedDoor = tile == DungeonTile.LOCKED_DOOR && unlockedDoors[doorKey] != true
+        if (!tile.walkable && !isLockedDoor) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
+            statusText = "Blocked by ${tile.label}."
+            return
+        }
+
+        if (isLockedDoor) {
+            if (keysHeld > 0) {
+                keysHeld--
+                unlockedDoors[doorKey] = true
+                playerX = tx
+                playerY = ty
+                val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, tx, ty, radius = 4)
+                fogByFloor[floorIdx] = nextFog
+                fogRevision++
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.SEAL_UNLOCK, sfxEnabled)
+                statusText = "Used 1 Floor Key to unlock the door!"
+                onShowMessage("Door unlocked!")
+            } else {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
+                statusText = "Locked Door! Find a gold Floor Key pedestal first."
+            }
+            persistProgress()
+            return
+        }
+
+        playerX = tx
+        playerY = ty
+        val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, tx, ty, radius = 4)
+        fogByFloor[floorIdx] = nextFog
+        fogRevision++
+
+        when (tile) {
+            DungeonTile.CHEST -> {
+                val chestKey = "${floorIdx}_${tx}_${ty}"
+                if (openedChests[chestKey] != true) {
+                    openedChests[chestKey] = true
+                    val loot = floor.lootTable[floor.index(tx, ty)] ?: "Rare Item"
+                    statusText = "Opened Supply Chest: Found $loot!"
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.MART_COIN, sfxEnabled)
+                    onShowMessage("Looted $loot!")
+                } else {
+                    statusText = "Empty chest (already looted)."
+                }
+            }
+            DungeonTile.TRAP -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.DUNGEON_TRAP, sfxEnabled)
+                statusText = "Floor Hazard triggered! Roll DC 13 Acrobatics or take minor hazard damage."
+            }
+            DungeonTile.SPRING -> {
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.HEAL_CHIME, sfxEnabled)
+                statusText = "Crystal Rest Spring: Party recovers HP, PP & status conditions."
+            }
+            DungeonTile.SHRINE -> {
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.BADGE_CHIME_2, sfxEnabled)
+                statusText = "Ancient Relic Altar hums with legendary energy."
+            }
+            DungeonTile.STAIRS_DOWN -> {
+                if (floorIdx < dungeon.floors.lastIndex) {
+                    floorIdx++
+                    playerX = dungeon.floors[floorIdx].entranceX
+                    playerY = dungeon.floors[floorIdx].entranceY
+                    com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_CONFIRM, sfxEnabled)
+                    statusText = "Descended to ${dungeon.floors[floorIdx].label}."
+                }
+            }
+            DungeonTile.STAIRS_UP -> {
+                if (floorIdx > 0) {
+                    floorIdx--
+                    playerX = dungeon.floors[floorIdx].exitX
+                    playerY = dungeon.floors[floorIdx].exitY
+                    com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
+                    statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
+                }
+            }
+            DungeonTile.LOCKED_DOOR -> {
+                statusText = "Passed through unlocked iron door."
+            }
+            DungeonTile.KEY_PEDESTAL -> {
+                val kKey = "${floorIdx}_${tx}_${ty}"
+                if (collectedKeys[kKey] != true) {
+                    collectedKeys[kKey] = true
+                    keysHeld++
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.MART_COIN, sfxEnabled)
+                    statusText = "Picked up a Floor Key! ($keysHeld held)"
+                    onShowMessage("Found Floor Key!")
+                } else {
+                    statusText = "Empty key pedestal."
+                }
+            }
+            DungeonTile.SWITCH -> {
+                val sKey = "${floorIdx}_${tx}_${ty}"
+                activatedSwitches[sKey] = !(activatedSwitches[sKey] ?: false)
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.SEAL_UNLOCK, sfxEnabled)
+                statusText = if (activatedSwitches[sKey] == true) {
+                    "Floor Switch depressed! A distant mechanism clicks."
+                } else {
+                    "Floor Switch released."
+                }
+            }
+            DungeonTile.CRUMBLE_FLOOR -> {
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.DUNGEON_TRAP, sfxEnabled)
+                statusText = "Cracked tile shifts beneath your boots! Tread lightly."
+            }
+            DungeonTile.BOSS -> {
+                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.ENCOUNTER_ALERT, sfxEnabled)
+                statusText = if (bossDefeated) {
+                    "Guardian Chamber cleared (${floor.bossName})."
+                } else {
+                    "Guardian Chamber: ${floor.bossName} (Lv.${floor.bossLevel}) · Tap Fight!"
+                }
+            }
+            else -> {
+                statusText = "${tile.label} at ($tx, $ty) · Room cleared."
+            }
+        }
+        persistProgress()
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -195,15 +400,15 @@ fun DungeonExplorerDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(dungeon.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, color = IceWhite)
                         Text(
-                            "${dungeon.theme.label} · ${floor.label} · $exploredPct% · Keys: $keysHeld",
+                            "${dungeon.theme.label} · ${floor.label} · $exploredPct% · Keys: $keysHeld${if (bossDefeated) " · CLEARED" else ""}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(dungeon.theme.accentColor),
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = IbmPlexMonoFontFamily
                         )
                     }
                     IconButton(
                         onClick = { showBagDrawer = true },
-                        modifier = Modifier.testTag("dungeon_bag_btn")
+                        modifier = Modifier.size(48.dp).testTag("dungeon_bag_btn")
                     ) {
                         Icon(
                             Icons.Rounded.Backpack,
@@ -211,14 +416,19 @@ fun DungeonExplorerDialog(
                             tint = ScannerCyan
                         )
                     }
-                    IconButton(onClick = { revealAll = !revealAll }) {
-                        Icon(
-                            Icons.Rounded.Visibility,
-                            contentDescription = "Toggle full map reveal",
-                            tint = if (revealAll) TacticalAmber else SlateMuted
-                        )
+                    if (gmView) {
+                        IconButton(
+                            onClick = { revealAll = !revealAll },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Visibility,
+                                contentDescription = "Toggle full map reveal",
+                                tint = if (revealAll) TacticalAmber else SlateMuted
+                            )
+                        }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("dungeon_close_btn")) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp).testTag("dungeon_close_btn")) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close dungeon map", tint = IceWhite)
                     }
                 }
@@ -231,8 +441,28 @@ fun DungeonExplorerDialog(
                     dungeon.floors.forEachIndexed { idx, fl ->
                         FilterChip(
                             selected = floorIdx == idx,
-                            onClick = { floorIdx = idx },
-                            label = { Text(fl.label, fontWeight = FontWeight.Bold) }
+                            onClick = {
+                                if (idx != floorIdx) {
+                                    val goingUp = idx < floorIdx
+                                    floorIdx = idx
+                                    val target = dungeon.floors[idx]
+                                    playerX = if (goingUp) target.exitX else target.entranceX
+                                    playerY = if (goingUp) target.exitY else target.entranceY
+                                    val nextFog = DungeonGenerator.revealFloorFog(
+                                        fogByFloor[idx] ?: BooleanArray(target.width * target.height),
+                                        target.width,
+                                        target.height,
+                                        playerX,
+                                        playerY,
+                                        radius = 4
+                                    )
+                                    fogByFloor[idx] = nextFog
+                                    fogRevision++
+                                    statusText = "Entered ${target.label}."
+                                    persistProgress()
+                                }
+                            },
+                            label = { Text(fl.label, fontWeight = FontWeight.Bold, fontFamily = IbmPlexMonoFontFamily) }
                         )
                     }
                 }
@@ -266,113 +496,7 @@ fun DungeonExplorerDialog(
                                 detectTapGestures { tap ->
                                     val tx = ((tap.x - offsetX) / cell).toInt()
                                     val ty = ((tap.y - offsetY) / cell).toInt()
-                                    if (!floor.inBounds(tx, ty)) return@detectTapGestures
-                                    val tile = floor.tileAt(tx, ty)
-                                    val doorKey = "${floorIdx}_${tx}_${ty}"
-                                    val isLockedDoor = tile == DungeonTile.LOCKED_DOOR && unlockedDoors[doorKey] != true
-                                    if (!tile.walkable && !isLockedDoor) return@detectTapGestures
-
-                                    if (!isLockedDoor) {
-                                        playerX = tx
-                                        playerY = ty
-                                        val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, tx, ty, radius = 4)
-                                        fogByFloor[floorIdx] = nextFog
-                                        fogRevision++
-                                    }
-
-                                    when (tile) {
-                                        DungeonTile.CHEST -> {
-                                            val chestKey = "${floorIdx}_${tx}_${ty}"
-                                            if (openedChests[chestKey] != true) {
-                                                openedChests[chestKey] = true
-                                                val loot = floor.lootTable[floor.index(tx, ty)] ?: "Rare Item"
-                                                statusText = "Opened Supply Chest: Found $loot!"
-                                                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.MART_COIN, sfxEnabled)
-                                                onShowMessage("Looted $loot!")
-                                            } else {
-                                                statusText = "Empty chest (already looted)."
-                                            }
-                                        }
-                                        DungeonTile.TRAP -> {
-                                            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.DUNGEON_TRAP, sfxEnabled)
-                                            statusText = "Floor Hazard triggered! Roll DC 13 Acrobatics or take minor hazard damage."
-                                        }
-                                        DungeonTile.SPRING -> {
-                                            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.HEAL_CHIME, sfxEnabled)
-                                            statusText = "Crystal Rest Spring: Party recovers HP, PP & status conditions."
-                                        }
-                                        DungeonTile.SHRINE -> {
-                                            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.BADGE_CHIME_2, sfxEnabled)
-                                            statusText = "Ancient Relic Altar hums with legendary energy."
-                                        }
-                                        DungeonTile.STAIRS_DOWN -> {
-                                            if (floorIdx < dungeon.floors.lastIndex) {
-                                                floorIdx++
-                                                playerX = dungeon.floors[floorIdx].entranceX
-                                                playerY = dungeon.floors[floorIdx].entranceY
-                                                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_CONFIRM, sfxEnabled)
-                                                statusText = "Descended to ${dungeon.floors[floorIdx].label}."
-                                            }
-                                        }
-                                        DungeonTile.STAIRS_UP -> {
-                                            if (floorIdx > 0) {
-                                                floorIdx--
-                                                playerX = dungeon.floors[floorIdx].exitX
-                                                playerY = dungeon.floors[floorIdx].exitY
-                                                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
-                                                statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
-                                            }
-                                        }
-                                        DungeonTile.LOCKED_DOOR -> {
-                                            val dKey = "${floorIdx}_${tx}_${ty}"
-                                            if (unlockedDoors[dKey] == true) {
-                                                statusText = "Passed through unlocked iron door."
-                                            } else if (keysHeld > 0) {
-                                                keysHeld--
-                                                unlockedDoors[dKey] = true
-                                                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.SEAL_UNLOCK, sfxEnabled)
-                                                statusText = "Used 1 Floor Key to unlock the door!"
-                                                onShowMessage("Door unlocked!")
-                                            } else {
-                                                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
-                                                statusText = "Locked Door! Find a gold Floor Key pedestal first."
-                                            }
-                                        }
-                                        DungeonTile.KEY_PEDESTAL -> {
-                                            val kKey = "${floorIdx}_${tx}_${ty}"
-                                            if (collectedKeys[kKey] != true) {
-                                                collectedKeys[kKey] = true
-                                                keysHeld++
-                                                com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.MART_COIN, sfxEnabled)
-                                                statusText = "Picked up a Floor Key! ($keysHeld held)"
-                                                onShowMessage("Found Floor Key!")
-                                            } else {
-                                                statusText = "Empty key pedestal."
-                                            }
-                                        }
-                                        DungeonTile.SWITCH -> {
-                                            val sKey = "${floorIdx}_${tx}_${ty}"
-                                            activatedSwitches[sKey] = !(activatedSwitches[sKey] ?: false)
-                                            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.SEAL_UNLOCK, sfxEnabled)
-                                            statusText = if (activatedSwitches[sKey] == true) {
-                                                "Floor Switch depressed! A distant mechanism clicks."
-                                            } else {
-                                                "Floor Switch released."
-                                            }
-                                        }
-                                        DungeonTile.CRUMBLE_FLOOR -> {
-                                            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.DUNGEON_TRAP, sfxEnabled)
-                                            statusText = "Cracked tile shifts beneath your boots! Tread lightly."
-                                        }
-                                        DungeonTile.BOSS -> {
-                                            com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.ENCOUNTER_ALERT, sfxEnabled)
-                                            statusText = "Guardian Chamber: ${floor.bossName} (Lv.${floor.bossLevel}) · First-clear: +2 Ultra Ball, +1 Revive, +$500!"
-                                        }
-                                        else -> {
-                                            statusText = "${tile.label} at ($tx, $ty) · Room cleared."
-                                        }
-                                    }
-                                    persistProgress()
+                                    stepToTile(tx, ty)
                                 }
                             }
                     ) {
@@ -486,6 +610,47 @@ fun DungeonExplorerDialog(
                     }
                 }
 
+                // Compact Symbol Legend Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .background(TacticalPanel, RoundedCornerShape(3.dp))
+                        .border(1.dp, TacticalBorder, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val legendItems = listOf(
+                        "Chest" to Color(0xFFF59E0B),
+                        "Key" to Color(0xFFFDE047),
+                        "Door" to Color(0xFFB45309),
+                        "Switch" to Color(0xFF94A3B8),
+                        "Spring" to Color(0xFF38BDF8),
+                        "Trap" to SensorCrimson,
+                        "Boss" to Color(0xFFEF4444)
+                    )
+                    legendItems.forEach { (label, color) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(color, RoundedCornerShape(1.dp))
+                            )
+                            Text(
+                                text = label,
+                                fontFamily = IbmPlexMonoFontFamily,
+                                fontSize = 8.5.sp,
+                                color = SlateMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
                 // Manual DS D-Pad + Status + Floor Actions + Boss Battle Button
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -498,96 +663,15 @@ fun DungeonExplorerDialog(
                         actionHighlighted = floor.tileAt(playerX, playerY) in setOf(
                             DungeonTile.STAIRS_DOWN, DungeonTile.STAIRS_UP, DungeonTile.BOSS,
                             DungeonTile.CHEST, DungeonTile.KEY_PEDESTAL, DungeonTile.SWITCH
-                        ),
-                        onStep = { dx, dy ->
-                            val nx = playerX + dx
-                            val ny = playerY + dy
-                            if (!floor.inBounds(nx, ny)) return@VirtualDpad
-                            val nextTile = floor.tileAt(nx, ny)
-                            val doorKey = "${floorIdx}_${nx}_${ny}"
-                            val isLocked = nextTile == DungeonTile.LOCKED_DOOR && unlockedDoors[doorKey] != true
-                            if (!nextTile.walkable && !isLocked) {
-                                statusText = "Blocked by ${nextTile.label}."
-                                return@VirtualDpad
-                            }
-                            if (isLocked) {
-                                if (keysHeld > 0) {
-                                    keysHeld--
-                                    unlockedDoors[doorKey] = true
-                                    statusText = "Unlocked iron door with a Floor Key!"
-                                    onShowMessage("Door unlocked!")
-                                    persistProgress()
-                                } else {
-                                    statusText = "Locked Door! Find a gold Floor Key first."
-                                }
-                                return@VirtualDpad
-                            }
-                            playerX = nx
-                            playerY = ny
-                            val nextFog = DungeonGenerator.revealFloorFog(currentFog, floor.width, floor.height, nx, ny, radius = 4)
-                            fogByFloor[floorIdx] = nextFog
-                            fogRevision++
-                            when (nextTile) {
-                                DungeonTile.CHEST -> {
-                                    val cKey = "${floorIdx}_${nx}_${ny}"
-                                    if (openedChests[cKey] != true) {
-                                        openedChests[cKey] = true
-                                        val loot = floor.lootTable[floor.index(nx, ny)] ?: "Rare Item"
-                                        statusText = "Opened Supply Chest: Found $loot!"
-                                        onShowMessage("Looted $loot!")
-                                    } else statusText = "Empty chest."
-                                }
-                                DungeonTile.KEY_PEDESTAL -> {
-                                    val kKey = "${floorIdx}_${nx}_${ny}"
-                                    if (collectedKeys[kKey] != true) {
-                                        collectedKeys[kKey] = true
-                                        keysHeld++
-                                        statusText = "Picked up Floor Key! ($keysHeld held)"
-                                        onShowMessage("Found Floor Key!")
-                                    } else statusText = "Empty key pedestal."
-                                }
-                                DungeonTile.SWITCH -> {
-                                    val sKey = "${floorIdx}_${nx}_${ny}"
-                                    activatedSwitches[sKey] = !(activatedSwitches[sKey] ?: false)
-                                    statusText = if (activatedSwitches[sKey] == true) "Floor Switch pressed!" else "Floor Switch released."
-                                }
-                                DungeonTile.STAIRS_DOWN -> {
-                                    if (floorIdx < dungeon.floors.lastIndex) {
-                                        floorIdx++
-                                        playerX = dungeon.floors[floorIdx].entranceX
-                                        playerY = dungeon.floors[floorIdx].entranceY
-                                        statusText = "Descended to ${dungeon.floors[floorIdx].label}."
-                                    }
-                                }
-                                DungeonTile.STAIRS_UP -> {
-                                    if (floorIdx > 0) {
-                                        floorIdx--
-                                        playerX = dungeon.floors[floorIdx].exitX
-                                        playerY = dungeon.floors[floorIdx].exitY
-                                        statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
-                                    }
-                                }
-                                DungeonTile.BOSS -> statusText = "Guardian ${floor.bossName} (Lv.${floor.bossLevel}) awaits! Tap Fight!"
-                                DungeonTile.TRAP -> statusText = "Floor Hazard triggered!"
-                                DungeonTile.SPRING -> statusText = "Crystal Rest Spring: Party recovers HP!"
-                                DungeonTile.SHRINE -> statusText = "Ancient Relic Altar hums with legendary energy."
-                                DungeonTile.CRUMBLE_FLOOR -> statusText = "Cracked tile shifts beneath your boots! Tread lightly."
-                                else -> statusText = "${nextTile.label} ($nx, $ny)"
-                            }
-                            persistProgress()
-                        },
+                        ) || (nearBoss && floorIdx == dungeon.floors.lastIndex),
+                        onStep = { dx, dy -> stepToTile(playerX + dx, playerY + dy) },
                         onAction = {
                             val curTile = floor.tileAt(playerX, playerY)
-                            val nearBoss = curTile == DungeonTile.BOSS || (
-                                (-1..1).any { dy ->
-                                    (-1..1).any { dx ->
-                                        floor.inBounds(playerX + dx, playerY + dy) &&
-                                            floor.tileAt(playerX + dx, playerY + dy) == DungeonTile.BOSS
-                                    }
-                                }
-                            )
                             when {
-                                nearBoss && floorIdx == dungeon.floors.lastIndex && bossVisible -> {
+                                nearBoss && floorIdx == dungeon.floors.lastIndex -> {
+                                    bossDefeated = true
+                                    persistProgress()
+                                    onBossDefeated?.invoke()
                                     onChallengeBoss(
                                         "${floor.bossName} (Boss)",
                                         listOf(LeaderPokemonSlot(floor.bossSpeciesId, floor.bossName, floor.bossLevel, role = "Ace"))
@@ -597,6 +681,7 @@ fun DungeonExplorerDialog(
                                     floorIdx++
                                     playerX = dungeon.floors[floorIdx].entranceX
                                     playerY = dungeon.floors[floorIdx].entranceY
+                                    com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_CONFIRM, sfxEnabled)
                                     statusText = "Descended to ${dungeon.floors[floorIdx].label}."
                                     persistProgress()
                                 }
@@ -604,6 +689,7 @@ fun DungeonExplorerDialog(
                                     floorIdx--
                                     playerX = dungeon.floors[floorIdx].exitX
                                     playerY = dungeon.floors[floorIdx].exitY
+                                    com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
                                     statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
                                     persistProgress()
                                 }
@@ -617,13 +703,14 @@ fun DungeonExplorerDialog(
                     ) {
                         Surface(shape = RoundedCornerShape(3.dp), color = TacticalPanel, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(statusText, style = MaterialTheme.typography.bodySmall, color = IceWhite, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(statusText, style = MaterialTheme.typography.bodySmall, color = IceWhite, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "Hold D-Pad to walk · Keys: $keysHeld · ($playerX,$playerY)",
+                                    "D-Pad to walk · Keys: $keysHeld · ($playerX,$playerY)",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = IbmPlexMonoFontFamily,
                                     color = SlateMuted,
                                     maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -635,13 +722,16 @@ fun DungeonExplorerDialog(
                                         floorIdx--
                                         playerX = dungeon.floors[floorIdx].exitX
                                         playerY = dungeon.floors[floorIdx].exitY
+                                        com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_BACK, sfxEnabled)
+                                        statusText = "Ascended to ${dungeon.floors[floorIdx].label}."
                                         persistProgress()
                                     },
-                                    modifier = Modifier.height(44.dp)
+                                    shape = RoundedCornerShape(3.dp),
+                                    modifier = Modifier.height(48.dp)
                                 ) {
                                     Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(2.dp))
-                                    Text("Up", fontSize = 11.sp)
+                                    Text("Up", fontSize = 11.sp, fontFamily = IbmPlexMonoFontFamily)
                                 }
                             }
                             if (floorIdx < dungeon.floors.lastIndex) {
@@ -650,40 +740,50 @@ fun DungeonExplorerDialog(
                                         floorIdx++
                                         playerX = dungeon.floors[floorIdx].entranceX
                                         playerY = dungeon.floors[floorIdx].entranceY
+                                        com.example.ui.components.DsChiptunePlayer.playAsync(com.example.domain.DsSfxType.UI_CONFIRM, sfxEnabled)
+                                        statusText = "Descended to ${dungeon.floors[floorIdx].label}."
                                         persistProgress()
                                     },
-                                    modifier = Modifier.height(44.dp)
+                                    shape = RoundedCornerShape(3.dp),
+                                    modifier = Modifier.height(48.dp)
                                 ) {
                                     Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(2.dp))
-                                    Text("Down", fontSize = 11.sp)
+                                    Text("Down", fontSize = 11.sp, fontFamily = IbmPlexMonoFontFamily)
                                 }
                             }
-                            if (floorIdx == dungeon.floors.lastIndex && bossVisible) {
+                            val canFightBoss = floorIdx == dungeon.floors.lastIndex && (nearBoss || (gmView && bossVisible))
+                            if (canFightBoss) {
                                 Button(
                                     onClick = {
+                                        bossDefeated = true
+                                        persistProgress()
+                                        onBossDefeated?.invoke()
                                         onChallengeBoss(
                                             "${floor.bossName} (Boss)",
                                             listOf(LeaderPokemonSlot(floor.bossSpeciesId, floor.bossName, floor.bossLevel, role = "Ace"))
                                         )
                                     },
-                                    modifier = Modifier.weight(1f).height(44.dp).testTag("dungeon_boss_battle_btn"),
+                                    shape = RoundedCornerShape(3.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("dungeon_boss_battle_btn"),
                                     colors = ButtonDefaults.buttonColors(containerColor = SensorCrimson, contentColor = DarkInk)
                                 ) {
                                     Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Fight", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    Text(if (bossDefeated) "Rematch" else "Fight", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = IbmPlexMonoFontFamily)
                                 }
-                            } else {
+                            } else if (gmView) {
                                 Button(
                                     onClick = {
                                         fogByFloor[floorIdx] = BooleanArray(floor.width * floor.height) { true }
                                         fogRevision++
+                                        persistProgress()
                                     },
-                                    modifier = Modifier.weight(1f).height(44.dp),
+                                    shape = RoundedCornerShape(3.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = ScannerCyan, contentColor = DarkInk)
                                 ) {
-                                    Text("Reveal", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    Text("Reveal", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = IbmPlexMonoFontFamily)
                                 }
                             }
                         }

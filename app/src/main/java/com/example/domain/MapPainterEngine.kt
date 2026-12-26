@@ -89,27 +89,33 @@ class MapPainterSession(
 
         when (tool) {
             MapPaintTool.RAISE_LAND -> {
-                nextElev = (prevElev + 18).coerceAtMost(255)
-                if (nextElev >= 96 && TtrpgBiome.fromId(prevBiome).isWater) {
+                nextElev = (prevElev + 10).coerceAtMost(100)
+                if (nextElev >= 40 && TtrpgBiome.fromId(prevBiome).isWater) {
                     nextBiome = TtrpgBiome.BEACH_COAST.id
                 }
             }
             MapPaintTool.LOWER_LAND -> {
-                nextElev = (prevElev - 18).coerceAtLeast(0)
-                if (nextElev < 80) {
+                nextElev = (prevElev - 10).coerceAtLeast(0)
+                if (nextElev < 40) {
                     nextBiome = TtrpgBiome.DEEP_OCEAN.id
                     nextRiver = 0
+                } else if (nextElev in 40..45 && !TtrpgBiome.fromId(prevBiome).isWater) {
+                    nextBiome = TtrpgBiome.BEACH_COAST.id
                 }
             }
             MapPaintTool.BIOME -> {
                 nextBiome = paintBiome.id
-                if (!paintBiome.isWater && prevElev < 90) nextElev = 104
+                if (!paintBiome.isWater && prevElev < 48) {
+                    nextElev = if (paintBiome == TtrpgBiome.BEACH_COAST) 42 else 50
+                } else if (paintBiome.isWater && prevElev >= 40) {
+                    nextElev = if (paintBiome == TtrpgBiome.DEEP_OCEAN) 24 else 36
+                }
             }
             MapPaintTool.RIVER -> {
                 nextRiver = if ((prevRiver.toInt() and 0xFF) >= 2) 2 else 1
             }
             MapPaintTool.ROAD -> {
-                nextRoad = if (TtrpgBiome.fromId(prevBiome).isWater || prevRiver.toInt() > 0) 2 else 1
+                nextRoad = if (TtrpgBiome.fromId(prevBiome).isWater || (prevRiver.toInt() and 0xFF) > 0) 2 else 1
             }
             MapPaintTool.BRIDGE -> {
                 nextRoad = 2
@@ -125,7 +131,8 @@ class MapPainterSession(
         if (nextElev != prevElev || nextBiome != prevBiome || nextRiver != prevRiver ||
             nextRoad != prevRoad || nextExp != prevExp
         ) {
-            region.elevations[idx] = nextElev.coerceIn(0, 255).toByte()
+            val clampedElev = nextElev.coerceIn(0, 100)
+            region.elevations[idx] = clampedElev.toByte()
             region.biomes[idx] = nextBiome
             region.rivers[idx] = nextRiver
             region.roads[idx] = nextRoad
@@ -133,14 +140,17 @@ class MapPainterSession(
             deltas.add(
                 PaintDeltaTile(
                     index = idx,
-                    prevElev = prevElev, nextElev = nextElev,
+                    prevElev = prevElev, nextElev = clampedElev,
                     prevBiome = prevBiome, nextBiome = nextBiome,
                     prevRiver = prevRiver, nextRiver = nextRiver,
                     prevRoad = prevRoad, nextRoad = nextRoad,
                     prevExplored = prevExp, nextExplored = nextExp
                 )
             )
-            dirty.add(packChunk(tx / 16, ty / 16))
+            val coords = dirtyChunkCoordsForTile(tx, ty, region.width, region.height)
+            for (c in coords) {
+                dirty.add(packChunk(c.cx, c.cy))
+            }
         }
     }
 
@@ -271,7 +281,7 @@ class MapPainterSession(
         val stroke = undoStack.removeLastOrNull() ?: return emptySet()
         for (i in stroke.tiles.indices.reversed()) {
             val d = stroke.tiles[i]
-            region.elevations[d.index] = d.prevElev.coerceIn(0, 255).toByte()
+            region.elevations[d.index] = d.prevElev.coerceIn(0, 100).toByte()
             region.biomes[d.index] = d.prevBiome
             region.rivers[d.index] = d.prevRiver
             region.roads[d.index] = d.prevRoad
@@ -284,7 +294,7 @@ class MapPainterSession(
     fun redo(region: TtrpgRegion): Set<Long> {
         val stroke = redoStack.removeLastOrNull() ?: return emptySet()
         for (d in stroke.tiles) {
-            region.elevations[d.index] = d.nextElev.coerceIn(0, 255).toByte()
+            region.elevations[d.index] = d.nextElev.coerceIn(0, 100).toByte()
             region.biomes[d.index] = d.nextBiome
             region.rivers[d.index] = d.nextRiver
             region.roads[d.index] = d.nextRoad
@@ -297,6 +307,51 @@ class MapPainterSession(
     companion object {
         fun packChunk(cx: Int, cy: Int): Long = (cx.toLong() shl 32) or (cy.toLong() and 0xFFFFFFFFL)
 
+        /**
+         * Returns the chunk containing `(tx, ty)` plus any adjacent neighbor chunks
+         * when the tile lies on a chunk seam so border/elevation shading stays seamless.
+         */
+        fun dirtyChunkCoordsForTile(
+            tx: Int,
+            ty: Int,
+            regionW: Int,
+            regionH: Int,
+            chunkSize: Int = 16
+        ): List<ChunkCoord> {
+            val cs = chunkSize.coerceAtLeast(1)
+            if (regionW <= 0 || regionH <= 0 || tx !in 0 until regionW || ty !in 0 until regionH) {
+                return emptyList()
+            }
+            val maxCx = ChunkGridMath.chunkCountX(regionW, cs) - 1
+            val maxCy = ChunkGridMath.chunkCountY(regionH, cs) - 1
+            val cx = tx / cs
+            val cy = ty / cs
+            val lx = tx % cs
+            val ly = ty % cs
+
+            val dxs = when {
+                lx == 0 && cx > 0 -> intArrayOf(0, -1)
+                lx == cs - 1 && cx < maxCx -> intArrayOf(0, 1)
+                else -> intArrayOf(0)
+            }
+            val dys = when {
+                ly == 0 && cy > 0 -> intArrayOf(0, -1)
+                ly == cs - 1 && cy < maxCy -> intArrayOf(0, 1)
+                else -> intArrayOf(0)
+            }
+            val out = ArrayList<ChunkCoord>(dxs.size * dys.size)
+            for (dy in dys) {
+                for (dx in dxs) {
+                    val ncx = cx + dx
+                    val ncy = cy + dy
+                    if (ncx in 0..maxCx && ncy in 0..maxCy) {
+                        out.add(ChunkCoord(ncx, ncy))
+                    }
+                }
+            }
+            return out
+        }
+
         /** Encodes a ByteArray with lightweight run-length encoding ("val:count,..."). */
         fun encodeRle(data: ByteArray): String {
             if (data.isEmpty()) return ""
@@ -308,19 +363,19 @@ class MapPainterSession(
                     count++
                 } else {
                     if (sb.isNotEmpty()) sb.append(',')
-                    sb.append(cur.toInt()).append(':').append(count)
+                    sb.append(cur.toInt() and 0xFF).append(':').append(count)
                     cur = data[i]
                     count = 1
                 }
             }
             if (sb.isNotEmpty()) sb.append(',')
-            sb.append(cur.toInt()).append(':').append(count)
+            sb.append(cur.toInt() and 0xFF).append(':').append(count)
             return sb.toString()
         }
 
         /** Decodes RLE string produced by [encodeRle]. */
         fun decodeRle(encoded: String, expectedSize: Int): ByteArray? {
-            if (encoded.isBlank()) return null
+            if (encoded.isBlank() || expectedSize < 0) return null
             val out = ByteArray(expectedSize)
             var pos = 0
             val parts = encoded.split(',')
@@ -329,6 +384,7 @@ class MapPainterSession(
                 if (colon <= 0) return null
                 val v = part.substring(0, colon).toIntOrNull() ?: return null
                 val count = part.substring(colon + 1).toIntOrNull() ?: return null
+                if (count <= 0) continue
                 val b = v.toByte()
                 val end = (pos + count).coerceAtMost(expectedSize)
                 while (pos < end) {
@@ -353,19 +409,25 @@ class MapPainterSession(
             val total = region.width * region.height
             var applied = false
             decodeRle(override.elevDeltaRle, total)?.let { elevB ->
-                elevB.copyInto(region.elevations)
+                val len = minOf(elevB.size, region.elevations.size)
+                for (i in 0 until len) {
+                    region.elevations[i] = (elevB[i].toInt() and 0xFF).coerceIn(0, 100).toByte()
+                }
                 applied = true
             }
             decodeRle(override.biomeOverrideRle, total)?.let { bioB ->
-                bioB.copyInto(region.biomes)
+                val len = minOf(bioB.size, region.biomes.size)
+                bioB.copyInto(region.biomes, endIndex = len)
                 applied = true
             }
             decodeRle(override.roadMaskRle, total)?.let { rdB ->
-                rdB.copyInto(region.roads)
+                val len = minOf(rdB.size, region.roads.size)
+                rdB.copyInto(region.roads, endIndex = len)
                 applied = true
             }
             decodeRle(override.riverMaskRle, total)?.let { rivB ->
-                rivB.copyInto(region.rivers)
+                val len = minOf(rivB.size, region.rivers.size)
+                rivB.copyInto(region.rivers, endIndex = len)
                 applied = true
             }
             return applied

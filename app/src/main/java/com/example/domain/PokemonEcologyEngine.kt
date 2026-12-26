@@ -23,49 +23,75 @@ object PokemonEcologyEngine {
         in 650..721 -> 6
         in 722..809 -> 7
         in 810..905 -> 8
-        else -> 9
+        in 906..1025 -> 9
+        else -> 0 // Alternate forms (>= 10001) or unknown IDs
+    }
+
+    private fun typeMask(vararg types: PokeType): Int {
+        var mask = 0
+        for (t in types) mask = mask or (1 shl t.ordinal)
+        return mask
+    }
+
+    private val WATER_BIT = 1 shl PokeType.WATER.ordinal
+    private val DRAGON_BIT = 1 shl PokeType.DRAGON.ordinal
+    private val FLYING_BIT = 1 shl PokeType.FLYING.ordinal
+    private val GRASS_BIT = 1 shl PokeType.GRASS.ordinal
+    private val FIRE_BIT = 1 shl PokeType.FIRE.ordinal
+    private val ICE_BIT = 1 shl PokeType.ICE.ordinal
+
+    private val biomePreferredTypeMasks: IntArray = IntArray(TtrpgBiome.entries.size).also { arr ->
+        arr[TtrpgBiome.DEEP_OCEAN.ordinal] = typeMask(PokeType.WATER, PokeType.DRAGON, PokeType.ICE, PokeType.DARK)
+        arr[TtrpgBiome.COASTAL_SEA.ordinal] = typeMask(PokeType.WATER, PokeType.FLYING, PokeType.ELECTRIC)
+        arr[TtrpgBiome.BEACH_COAST.ordinal] = typeMask(PokeType.WATER, PokeType.GROUND, PokeType.FLYING, PokeType.NORMAL)
+        arr[TtrpgBiome.GRASSLAND.ordinal] = typeMask(PokeType.NORMAL, PokeType.GRASS, PokeType.FLYING, PokeType.BUG, PokeType.ELECTRIC)
+        arr[TtrpgBiome.MEADOW_FLOWER.ordinal] = typeMask(PokeType.FAIRY, PokeType.GRASS, PokeType.BUG, PokeType.NORMAL, PokeType.PSYCHIC)
+        arr[TtrpgBiome.TEMPERATE_FOREST.ordinal] = typeMask(PokeType.GRASS, PokeType.BUG, PokeType.POISON, PokeType.NORMAL, PokeType.DARK, PokeType.FAIRY)
+        arr[TtrpgBiome.JUNGLE.ordinal] = typeMask(PokeType.GRASS, PokeType.BUG, PokeType.POISON, PokeType.DRAGON, PokeType.FIGHTING)
+        arr[TtrpgBiome.SWAMP_MARSH.ordinal] = typeMask(PokeType.POISON, PokeType.WATER, PokeType.GROUND, PokeType.GHOST, PokeType.BUG)
+        arr[TtrpgBiome.DESERT_DUNES.ordinal] = typeMask(PokeType.GROUND, PokeType.ROCK, PokeType.FIRE, PokeType.BUG, PokeType.FIGHTING)
+        arr[TtrpgBiome.BADLANDS_CANYON.ordinal] = typeMask(PokeType.ROCK, PokeType.GROUND, PokeType.FIRE, PokeType.FIGHTING, PokeType.DRAGON)
+        arr[TtrpgBiome.HIGHLAND_HILLS.ordinal] = typeMask(PokeType.FLYING, PokeType.NORMAL, PokeType.ROCK, PokeType.GRASS, PokeType.FIGHTING)
+        arr[TtrpgBiome.MOUNTAIN_PEAK.ordinal] = typeMask(PokeType.ROCK, PokeType.STEEL, PokeType.FLYING, PokeType.FIGHTING, PokeType.ICE, PokeType.DRAGON)
+        arr[TtrpgBiome.VOLCANIC_CALDERA.ordinal] = typeMask(PokeType.FIRE, PokeType.ROCK, PokeType.GROUND, PokeType.STEEL, PokeType.DARK)
+        arr[TtrpgBiome.TUNDRA.ordinal] = typeMask(PokeType.ICE, PokeType.STEEL, PokeType.WATER, PokeType.GROUND, PokeType.NORMAL)
+        arr[TtrpgBiome.SNOW_ALPINE.ordinal] = typeMask(PokeType.ICE, PokeType.FAIRY, PokeType.FLYING, PokeType.PSYCHIC, PokeType.GHOST)
+        arr[TtrpgBiome.ANCIENT_RUINS.ordinal] = typeMask(PokeType.GHOST, PokeType.PSYCHIC, PokeType.ROCK, PokeType.DRAGON, PokeType.DARK, PokeType.STEEL)
+        arr[TtrpgBiome.URBAN_METRO.ordinal] = typeMask(PokeType.ELECTRIC, PokeType.STEEL, PokeType.NORMAL, PokeType.POISON, PokeType.PSYCHIC, PokeType.DARK)
+        arr[TtrpgBiome.FRESHWATER_LAKE.ordinal] = typeMask(PokeType.WATER, PokeType.GRASS, PokeType.FLYING, PokeType.BUG, PokeType.ICE)
+        arr[TtrpgBiome.VICTORY_PASS.ordinal] = typeMask(PokeType.DRAGON, PokeType.FIGHTING, PokeType.ROCK, PokeType.STEEL, PokeType.GROUND, PokeType.PSYCHIC)
+        arr[TtrpgBiome.HARBOR_PIER.ordinal] = typeMask(PokeType.WATER, PokeType.FLYING, PokeType.ELECTRIC, PokeType.STEEL, PokeType.NORMAL)
+    }
+
+    private val fossilBonusBiomes: BooleanArray = BooleanArray(TtrpgBiome.entries.size).also { arr ->
+        arr[TtrpgBiome.ANCIENT_RUINS.ordinal] = true
+        arr[TtrpgBiome.BADLANDS_CANYON.ordinal] = true
+        arr[TtrpgBiome.VOLCANIC_CALDERA.ordinal] = true
     }
 
     /** Returns affinity score (0..12) for how naturally a Pokémon belongs in `biome`. */
     fun biomeAffinity(types: List<PokeType>, pokemonId: Int, biome: TtrpgBiome): Int {
         if (types.isEmpty()) return if (biome == TtrpgBiome.GRASSLAND) 3 else 1
-        val preferredTypes: Set<PokeType> = when (biome) {
-            TtrpgBiome.DEEP_OCEAN -> setOf(PokeType.WATER, PokeType.DRAGON, PokeType.ICE, PokeType.DARK)
-            TtrpgBiome.COASTAL_SEA -> setOf(PokeType.WATER, PokeType.FLYING, PokeType.ELECTRIC)
-            TtrpgBiome.BEACH_COAST -> setOf(PokeType.WATER, PokeType.GROUND, PokeType.FLYING, PokeType.NORMAL)
-            TtrpgBiome.GRASSLAND -> setOf(PokeType.NORMAL, PokeType.GRASS, PokeType.FLYING, PokeType.BUG, PokeType.ELECTRIC)
-            TtrpgBiome.MEADOW_FLOWER -> setOf(PokeType.FAIRY, PokeType.GRASS, PokeType.BUG, PokeType.NORMAL, PokeType.PSYCHIC)
-            TtrpgBiome.TEMPERATE_FOREST -> setOf(PokeType.GRASS, PokeType.BUG, PokeType.POISON, PokeType.NORMAL, PokeType.DARK, PokeType.FAIRY)
-            TtrpgBiome.JUNGLE -> setOf(PokeType.GRASS, PokeType.BUG, PokeType.POISON, PokeType.DRAGON, PokeType.FIGHTING)
-            TtrpgBiome.SWAMP_MARSH -> setOf(PokeType.POISON, PokeType.WATER, PokeType.GROUND, PokeType.GHOST, PokeType.BUG)
-            TtrpgBiome.DESERT_DUNES -> setOf(PokeType.GROUND, PokeType.ROCK, PokeType.FIRE, PokeType.BUG, PokeType.FIGHTING)
-            TtrpgBiome.BADLANDS_CANYON -> setOf(PokeType.ROCK, PokeType.GROUND, PokeType.FIRE, PokeType.FIGHTING, PokeType.DRAGON)
-            TtrpgBiome.HIGHLAND_HILLS -> setOf(PokeType.FLYING, PokeType.NORMAL, PokeType.ROCK, PokeType.GRASS, PokeType.FIGHTING)
-            TtrpgBiome.MOUNTAIN_PEAK -> setOf(PokeType.ROCK, PokeType.STEEL, PokeType.FLYING, PokeType.FIGHTING, PokeType.ICE, PokeType.DRAGON)
-            TtrpgBiome.VOLCANIC_CALDERA -> setOf(PokeType.FIRE, PokeType.ROCK, PokeType.GROUND, PokeType.STEEL, PokeType.DARK)
-            TtrpgBiome.TUNDRA -> setOf(PokeType.ICE, PokeType.STEEL, PokeType.WATER, PokeType.GROUND, PokeType.NORMAL)
-            TtrpgBiome.SNOW_ALPINE -> setOf(PokeType.ICE, PokeType.FAIRY, PokeType.FLYING, PokeType.PSYCHIC, PokeType.GHOST)
-            TtrpgBiome.ANCIENT_RUINS -> setOf(PokeType.GHOST, PokeType.PSYCHIC, PokeType.ROCK, PokeType.DRAGON, PokeType.DARK, PokeType.STEEL)
-            TtrpgBiome.URBAN_METRO -> setOf(PokeType.ELECTRIC, PokeType.STEEL, PokeType.NORMAL, PokeType.POISON, PokeType.PSYCHIC, PokeType.DARK)
-            TtrpgBiome.FRESHWATER_LAKE -> setOf(PokeType.WATER, PokeType.GRASS, PokeType.FLYING, PokeType.BUG, PokeType.ICE)
-            TtrpgBiome.VICTORY_PASS -> setOf(PokeType.DRAGON, PokeType.FIGHTING, PokeType.ROCK, PokeType.STEEL, PokeType.GROUND, PokeType.PSYCHIC)
-            TtrpgBiome.HARBOR_PIER -> setOf(PokeType.WATER, PokeType.FLYING, PokeType.ELECTRIC, PokeType.STEEL, PokeType.NORMAL)
-        }
+        val bOrd = biome.ordinal
+        val preferredMask = biomePreferredTypeMasks[bOrd]
+        var typesMask = 0
+        for (i in types.indices) typesMask = typesMask or (1 shl types[i].ordinal)
+
         // Strict habitat exclusion rules prevent land species from spawning in ocean or fire mons in glaciers
-        if (biome == TtrpgBiome.DEEP_OCEAN && PokeType.WATER !in types && PokeType.DRAGON !in types) return 0
-        if (biome == TtrpgBiome.COASTAL_SEA && PokeType.WATER !in types && PokeType.FLYING !in types) return 0
-        if (biome == TtrpgBiome.FRESHWATER_LAKE && PokeType.WATER !in types && PokeType.FLYING !in types && PokeType.GRASS !in types) return 0
-        if (biome == TtrpgBiome.SNOW_ALPINE && PokeType.FIRE in types && PokeType.ICE !in types) return 0
-        if (biome == TtrpgBiome.VOLCANIC_CALDERA && (PokeType.ICE in types || PokeType.GRASS in types) && PokeType.FIRE !in types) return 0
+        if (biome == TtrpgBiome.DEEP_OCEAN && (typesMask and (WATER_BIT or DRAGON_BIT)) == 0) return 0
+        if (biome == TtrpgBiome.COASTAL_SEA && (typesMask and (WATER_BIT or FLYING_BIT)) == 0) return 0
+        if (biome == TtrpgBiome.FRESHWATER_LAKE && (typesMask and (WATER_BIT or FLYING_BIT or GRASS_BIT)) == 0) return 0
+        if (biome == TtrpgBiome.SNOW_ALPINE && (typesMask and FIRE_BIT) != 0 && (typesMask and ICE_BIT) == 0) return 0
+        if (biome == TtrpgBiome.VOLCANIC_CALDERA && (typesMask and (ICE_BIT or GRASS_BIT)) != 0 && (typesMask and FIRE_BIT) == 0) return 0
 
         var score = 0
-        types.forEachIndexed { idx, t ->
-            if (t in preferredTypes) score += if (idx == 0) 6 else 3
+        for (idx in types.indices) {
+            if ((preferredMask and (1 shl types[idx].ordinal)) != 0) {
+                score += if (idx == 0) 6 else 3
+            }
         }
         // Fossil species thrive in ancient ruins, canyons, and quarries
-        if (pokemonId in PokemonTaxonomy.fossilIds &&
-            biome in setOf(TtrpgBiome.ANCIENT_RUINS, TtrpgBiome.BADLANDS_CANYON, TtrpgBiome.VOLCANIC_CALDERA)
-        ) {
+        if (fossilBonusBiomes[bOrd] && pokemonId in PokemonTaxonomy.fossilIds) {
             score += 4
         }
         return score
@@ -171,13 +197,16 @@ object PokemonEcologyEngine {
         timeOfDay: TimeOfDay = TimeOfDay.DAY,
         weather: RegionWeather = RegionWeather.CLEAR,
         activeOutbreak: MassOutbreak? = null,
-        season: WorldSeason = WorldSeason.SPRING
+        season: WorldSeason = WorldSeason.SPRING,
+        profileCache: Map<Int, SpeciesProfile>? = null,
+        activeEvent: WorldEventKind? = null
     ): List<EncounterSlot> {
         val span = (regionMaxLevel - regionMinLevel).coerceAtLeast(4)
         val centerLv = (regionMinLevel + span * tileDifficulty.coerceIn(0f, 1f)).toInt()
         val lvLow = (centerLv - 4).coerceAtLeast(1)
         val lvHigh = (centerLv + 4).coerceAtMost(100)
 
+        val isDuskOrNight = timeOfDay.isNightOrDusk
         val nightBoost = when (timeOfDay) {
             TimeOfDay.NIGHT, TimeOfDay.DUSK -> setOf(PokeType.GHOST, PokeType.DARK, PokeType.PSYCHIC, PokeType.FAIRY)
             TimeOfDay.DAWN -> setOf(PokeType.FLYING, PokeType.BUG, PokeType.GRASS, PokeType.NORMAL)
@@ -196,6 +225,12 @@ object PokemonEcologyEngine {
             if (p.types.any { it in nightBoost }) w += 4
             if (p.types.any { it in weatherBoost }) w += 6
             if (p.types.any { it in seasonBoost }) w += 3
+            if (activeEvent == WorldEventKind.STORM_SURGE && (PokeType.ELECTRIC in p.types || PokeType.WATER in p.types)) {
+                w *= 2
+            }
+            if (activeEvent == WorldEventKind.COMET_SHOWER && isDuskOrNight && (PokeType.PSYCHIC in p.types || PokeType.FAIRY in p.types)) {
+                w = (w * 3 + 1) / 2 + 4
+            }
             return w.coerceAtLeast(1)
         }
 
@@ -205,12 +240,21 @@ object PokemonEcologyEngine {
 
         fun tryAdd(p: PokemonSummary, rarity: String, weight: Int, minL: Int, maxL: Int) {
             if (p.id in legendaryAndMythicalIds || p.id in usedIds) return
-            val prof = PokemonTaxonomy.classify(p)
+            val prof = profileCache?.get(p.id) ?: PokemonTaxonomy.classify(p)
             if (rarity != "Outbreak" && prof.tier == EcologicalTier.PSEUDO_APEX && tileDifficulty < 0.72f) return
             if (prof.familyRoot in usedFamilies && rarity != "Outbreak") return
             usedIds.add(p.id)
             usedFamilies.add(prof.familyRoot)
-            val reason = HabitatThinker.explainPlacement(p, prof, zone.biome, zone.microClimate, timeOfDay, weather, season)
+            val baseReason = HabitatThinker.explainPlacement(p, prof, zone.biome, zone.microClimate, timeOfDay, weather, season)
+            val eventNote = when {
+                activeEvent == WorldEventKind.STORM_SURGE && (PokeType.ELECTRIC in p.types || PokeType.WATER in p.types) ->
+                    " · Storm Surge ×2"
+                activeEvent == WorldEventKind.COMET_SHOWER && isDuskOrNight && (PokeType.PSYCHIC in p.types || PokeType.FAIRY in p.types) ->
+                    " · Starfall peak (+shiny)"
+                activeEvent == WorldEventKind.COMET_SHOWER && isDuskOrNight ->
+                    " · Starfall (+shiny)"
+                else -> ""
+            }
             val tags = HabitatThinker.nicheTagsFor(p.types, prof)
             result.add(
                 EncounterSlot(
@@ -222,7 +266,7 @@ object PokemonEcologyEngine {
                     minLevel = minL,
                     maxLevel = maxL,
                     generation = generationOf(p.id),
-                    ecologyReason = reason,
+                    ecologyReason = baseReason + eventNote,
                     nicheTags = tags,
                     trophicRole = prof.role.name.lowercase().replaceFirstChar { it.uppercase() }
                 )
@@ -230,7 +274,7 @@ object PokemonEcologyEngine {
         }
 
         if (activeOutbreak != null && activeOutbreak.speciesId !in legendaryAndMythicalIds) {
-            val obProf = PokemonTaxonomy.classify(
+            val obProf = profileCache?.get(activeOutbreak.speciesId) ?: PokemonTaxonomy.classify(
                 PokemonSummary(activeOutbreak.speciesId, activeOutbreak.displayName.lowercase(), activeOutbreak.displayName, activeOutbreak.types)
             )
             usedIds.add(activeOutbreak.speciesId)
@@ -263,7 +307,7 @@ object PokemonEcologyEngine {
         if (borderNeighbor != null) {
             val stray = borderNeighbor.commonRoster.firstOrNull { cand ->
                 cand.id !in usedIds && cand.id !in legendaryAndMythicalIds &&
-                    PokemonTaxonomy.classify(cand).familyRoot !in usedFamilies
+                    (profileCache?.get(cand.id) ?: PokemonTaxonomy.classify(cand)).familyRoot !in usedFamilies
             }
             if (stray != null) {
                 tryAdd(stray, "Nearby", weightMod(stray, 8), lvLow, lvHigh)
@@ -294,9 +338,12 @@ object PokemonEcologyEngine {
         season: WorldSeason = WorldSeason.SPRING,
         absLatDeg: Float = 28f,
         elevation: Int = 45,
-        isIsolatedIsland: Boolean = false
+        isIsolatedIsland: Boolean = false,
+        profileCache: Map<Int, SpeciesProfile>? = null,
+        activeEvent: WorldEventKind? = null
     ): List<EncounterSlot> {
         val nonLeg = usableNonLegendaryPool(allPokemon, allowedGens)
+        val isDuskOrNight = timeOfDay.isNightOrDusk
         val nightBoost = when (timeOfDay) {
             TimeOfDay.NIGHT, TimeOfDay.DUSK -> setOf(PokeType.GHOST, PokeType.DARK, PokeType.PSYCHIC, PokeType.FAIRY)
             TimeOfDay.DAWN -> setOf(PokeType.FLYING, PokeType.BUG, PokeType.GRASS, PokeType.NORMAL)
@@ -307,13 +354,19 @@ object PokemonEcologyEngine {
         val scored = nonLeg.mapNotNull { p ->
             var aff = biomeAffinity(p.types, p.id, biome)
             if (aff <= 0) return@mapNotNull null
-            val prof = PokemonTaxonomy.classify(p)
+            val prof = profileCache?.get(p.id) ?: PokemonTaxonomy.classify(p)
             aff += PokemonTaxonomy.environmentBonus(prof, p.types, absLatDeg, elevation, isIsolatedIsland, season)
             if (p.types.any { it in nightBoost }) aff += 2
             if (p.types.any { it in weatherBoost }) aff += 3
+            if (activeEvent == WorldEventKind.STORM_SURGE && (PokeType.ELECTRIC in p.types || PokeType.WATER in p.types)) {
+                aff *= 2
+            }
+            if (activeEvent == WorldEventKind.COMET_SHOWER && isDuskOrNight && (PokeType.PSYCHIC in p.types || PokeType.FAIRY in p.types)) {
+                aff = (aff * 3 + 1) / 2 + 2
+            }
             Triple(p, prof, aff.coerceAtLeast(1))
         }.ifEmpty {
-            nonLeg.map { p -> Triple(p, PokemonTaxonomy.classify(p), 1) }
+            nonLeg.map { p -> Triple(p, profileCache?.get(p.id) ?: PokemonTaxonomy.classify(p), 1) }
         }
 
         val span = (regionMaxLevel - regionMinLevel).coerceAtLeast(4)
@@ -422,7 +475,9 @@ object PokemonEcologyEngine {
         table: List<EncounterSlot>,
         biomeName: String,
         seed: Long = System.nanoTime(),
-        shinyMultiplier: Int = 1
+        shinyMultiplier: Int = 1,
+        activeEvent: WorldEventKind? = null,
+        timeOfDay: TimeOfDay = TimeOfDay.DAY
     ): RolledEncounter? {
         if (table.isEmpty()) return null
         var rng = BattleRngState(seed)
@@ -438,7 +493,8 @@ object PokemonEcologyEngine {
         val lvRange = (chosen.maxLevel - chosen.minLevel).coerceAtLeast(0)
         val (lvOff, n2) = rng.nextInt(lvRange + 1)
         rng = n2
-        val effectiveDenom = (512 / shinyMultiplier.coerceIn(1, 16)).coerceAtLeast(8)
+        val eventShinyMul = if (activeEvent == WorldEventKind.COMET_SHOWER && timeOfDay.isNightOrDusk) 2 else 1
+        val effectiveDenom = (512 / (shinyMultiplier.coerceIn(1, 16) * eventShinyMul)).coerceAtLeast(8)
         val (shinyRoll, _) = rng.nextInt(effectiveDenom)
         return RolledEncounter(
             pokemonId = chosen.pokemonId,

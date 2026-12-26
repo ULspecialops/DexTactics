@@ -42,7 +42,8 @@ class RegionEcologyMap(
     val boundarySegments: FloatArray,
     val migrationCorridors: List<MigrationCorridor> = emptyList(),
     /** Pre-packed tile-coordinate migration links [x0, y0, x1, y1, ...] for zero-alloc overlay draw. */
-    val migrationSegments: FloatArray = FloatArray(0)
+    val migrationSegments: FloatArray = FloatArray(0),
+    val profileCache: Map<Int, SpeciesProfile> = emptyMap()
 ) {
     fun zoneIdAt(x: Int, y: Int): Int {
         if (x !in 0 until width || y !in 0 until height) return -1
@@ -62,9 +63,8 @@ class RegionEcologyMap(
     /** Returns true if any cardinal neighbor belongs to a different biome zone. */
     fun isBiomeBorder(x: Int, y: Int): Boolean {
         val self = zoneAt(x, y) ?: return false
-        val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-        for ((dx, dy) in dirs) {
-            val nb = zoneAt(x + dx, y + dy) ?: continue
+        for (i in 0..3) {
+            val nb = zoneAt(x + CARDINAL_DX[i], y + CARDINAL_DY[i]) ?: continue
             if (nb.id != self.id && nb.biome != self.biome) return true
         }
         return false
@@ -73,12 +73,16 @@ class RegionEcologyMap(
     /** Finds a neighboring zone that shares water/land compatibility for gentle species spillover. */
     fun compatibleBorderNeighbor(x: Int, y: Int): HabitatZone? {
         val self = zoneAt(x, y) ?: return null
-        val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-        for ((dx, dy) in dirs) {
-            val nb = zoneAt(x + dx, y + dy) ?: continue
+        for (i in 0..3) {
+            val nb = zoneAt(x + CARDINAL_DX[i], y + CARDINAL_DY[i]) ?: continue
             if (nb.id != self.id && nb.biome.isWater == self.biome.isWater) return nb
         }
         return null
+    }
+
+    companion object {
+        private val CARDINAL_DX = intArrayOf(1, -1, 0, 0)
+        private val CARDINAL_DY = intArrayOf(0, 0, 1, -1)
     }
 }
 
@@ -99,16 +103,57 @@ object HabitatZoneEngine {
         }
     }
 
+    private fun sampledTerrainHash(region: TtrpgRegion): Int {
+        val len = region.biomes.size
+        if (len == 0) return 0
+        val step = (len / 128).coerceAtLeast(1)
+        var h = len
+        var i = 0
+        while (i < len) {
+            h = 31 * h + region.biomes[i].toInt()
+            if (i < region.rivers.size) {
+                h = 31 * h + region.rivers[i].toInt()
+            }
+            i += step
+        }
+        val last = len - 1
+        h = 31 * h + region.biomes[last].toInt()
+        if (last < region.rivers.size) {
+            h = 31 * h + region.rivers[last].toInt()
+        }
+        return h
+    }
+
+    private fun settlementAnchorHash(regionId: String, regionPins: List<TtrpgPin>): Int {
+        if (regionPins.isEmpty()) return 0
+        var h = 0
+        for (i in regionPins.indices) {
+            val p = regionPins[i]
+            if (p.regionId != regionId) continue
+            if (p.category == TtrpgPinCategory.TOWN || p.category == TtrpgPinCategory.CITY || p.category == TtrpgPinCategory.PORT) {
+                h = 31 * h + p.tileX
+                h = 31 * h + p.tileY
+                h = 31 * h + p.recommendedLevel
+                h = 31 * h + p.category.ordinal
+            }
+        }
+        return h
+    }
+
     fun getOrBuild(
         region: TtrpgRegion,
         allPokemon: List<PokemonSummary>,
-        allowedGens: Set<Int>
+        allowedGens: Set<Int>,
+        season: WorldSeason = WorldSeason.SPRING,
+        regionPins: List<TtrpgPin> = emptyList()
     ): RegionEcologyMap {
-        val key = "${region.id}_${region.seed}_${region.width}x${region.height}_${allPokemon.size}_${allowedGens.hashCode()}"
+        val terrainHash = sampledTerrainHash(region)
+        val anchorHash = settlementAnchorHash(region.id, regionPins)
+        val key = "${region.id}_${region.seed}_${region.width}x${region.height}_${allPokemon.size}_${allowedGens.hashCode()}_${season.ordinal}_${terrainHash}_$anchorHash"
         synchronized(lock) {
             cache[key]?.let { return it }
         }
-        val built = build(region, allPokemon, allowedGens)
+        val built = build(region, allPokemon, allowedGens, season, regionPins)
         synchronized(lock) {
             cache[key] = built
             while (cache.size > MAX_CACHED_REGIONS) {
@@ -123,7 +168,9 @@ object HabitatZoneEngine {
     fun build(
         region: TtrpgRegion,
         allPokemon: List<PokemonSummary>,
-        allowedGens: Set<Int>
+        allowedGens: Set<Int>,
+        season: WorldSeason = WorldSeason.SPRING,
+        regionPins: List<TtrpgPin> = emptyList()
     ): RegionEcologyMap {
         val w = region.width.coerceAtLeast(1)
         val h = region.height.coerceAtLeast(1)
@@ -287,8 +334,16 @@ object HabitatZoneEngine {
         val isIsolatedRegion = region.silhouette == RegionSilhouette.ATOLL_RING ||
             region.silhouette == RegionSilhouette.TWIN_ISLANDS ||
             region.climate == RegionClimateBias.ARCHIPELAGO
-        val refX = region.partyX.coerceIn(0, w - 1)
-        val refY = region.partyY.coerceIn(0, h - 1)
+        val settlements = regionPins.filter {
+            it.regionId == region.id &&
+                (it.category == TtrpgPinCategory.TOWN || it.category == TtrpgPinCategory.CITY)
+        }
+        val starterPin = settlements.minByOrNull { it.recommendedLevel }
+            ?: regionPins.firstOrNull {
+                it.regionId == region.id && it.category == TtrpgPinCategory.PORT
+            }
+        val refX = (starterPin?.tileX ?: (w / 4)).coerceIn(0, w - 1)
+        val refY = (starterPin?.tileY ?: (h / 2)).coerceIn(0, h - 1)
         val maxDiag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat().coerceAtLeast(1f)
 
         val zones = ArrayList<HabitatZone>(finalBiomes.size)
@@ -327,9 +382,10 @@ object HabitatZoneEngine {
                 tileDifficulty = difficulty,
                 microClimate = micro,
                 isIsolatedIsland = isIsolatedRegion,
-                globalUsage = globalUsage
+                globalUsage = globalUsage,
+                season = season
             )
-            val (foodChain, warnings) = HabitatThinker.analyzeFoodChainAndWarnings(common + uncommon + rare, micro)
+            val (foodChain, warnings) = HabitatThinker.analyzeFoodChainAndWarnings(common + uncommon + rare, micro, profileCache)
             zones.add(
                 HabitatZone(
                     id = zId,
@@ -357,7 +413,8 @@ object HabitatZoneEngine {
             zones = zones,
             boundarySegments = boundaryArr,
             migrationCorridors = migrations,
-            migrationSegments = migrationSegs
+            migrationSegments = migrationSegs,
+            profileCache = profileCache
         )
     }
 
@@ -369,7 +426,8 @@ object HabitatZoneEngine {
         tileDifficulty: Float,
         microClimate: ZoneMicroClimate,
         isIsolatedIsland: Boolean,
-        globalUsage: MutableMap<Int, Int>
+        globalUsage: MutableMap<Int, Int>,
+        season: WorldSeason = WorldSeason.SPRING
     ): Triple<List<PokemonSummary>, List<PokemonSummary>, List<PokemonSummary>> {
         val scored = nonLegPool.mapNotNull { p ->
             val baseAff = PokemonEcologyEngine.biomeAffinity(p.types, p.id, biome)
@@ -377,7 +435,7 @@ object HabitatZoneEngine {
             val prof = profileCache[p.id] ?: PokemonTaxonomy.classify(p)
             if (!prof.tier.wildAllowed) return@mapNotNull null
             val env = PokemonTaxonomy.environmentBonus(
-                prof, p.types, microClimate.localAbsLatDeg, microClimate.avgElevation, isIsolatedIsland, WorldSeason.SPRING
+                prof, p.types, microClimate.localAbsLatDeg, microClimate.avgElevation, isIsolatedIsland, season
             )
             val micro = HabitatThinker.microClimateBonus(p.types, prof, microClimate, biome)
             // Anti-repetition cooldown across zones so neighboring territories don't clone rosters

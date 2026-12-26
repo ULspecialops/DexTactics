@@ -216,25 +216,8 @@ object HdPlanetTextureBaker {
         val seedInt = (world.seed xor (world.seed ushr 32)).toInt()
         val sea = atlas.settings.seaLevel
 
-        val totalPx = w * h
-        val albedoHeight = IntArray(totalPx)
-        val heightField: FloatArray
-        val waterMask: BooleanArray
-        val nightLights: ByteArray
-        val acquiredEpoch: Int
-        synchronized(scratchLock) {
-            acquiredEpoch = trimEpoch
-            val hBuf = scratchHeight; scratchHeight = null
-            heightField = if (hBuf != null && hBuf.size == totalPx) hBuf else FloatArray(totalPx)
-            val wBuf = scratchWater; scratchWater = null
-            waterMask = if (wBuf != null && wBuf.size == totalPx) wBuf else BooleanArray(totalPx)
-            val lBuf = scratchLights; scratchLights = null
-            nightLights = if (lBuf != null && lBuf.size == totalPx) lBuf else ByteArray(totalPx)
-            nightLights.fill(0)
-        }
-
         val pinsSig = world.pins.fold(world.pins.size) { acc, p -> (acc * 31) xor (p.tileX * 73 + p.tileY * 131 + p.category.ordinal) }
-        val geoKey = "${world.id}_${world.seed}_${atlas.settings.seaLevel}_${atlas.settings.continentCount}_${atlas.settings.roughness}_${atlas.settings.splitSuperContinents}_${w}x${h}_$pinsSig"
+        val geoKey = "${world.id}_${world.seed}_${atlas.settings.seaLevel}_${atlas.settings.continentCount}_${atlas.settings.roughness}_${atlas.settings.splitSuperContinents}_${atlas.settings.polarIceWorld}_${w}x${h}_$pinsSig"
         val cloudDensityKey = "${world.seed}_${(atlas.settings.cloudDensity * 100f).toInt()}"
         val pickKey = "${world.id}_${world.seed}_${atlas.settings.shareCode()}"
         val normalSnap = cachedNormal?.takeIf { it.first == geoKey && it.second.size == w * h }?.second
@@ -244,6 +227,27 @@ object HdPlanetTextureBaker {
         val reuseCloud = cloudSnap != null
         val reusePick = pickSnap != null
         val normalWaterLight = normalSnap ?: IntArray(w * h)
+
+        val totalPx = w * h
+        val albedoHeight = IntArray(totalPx)
+        val heightField: FloatArray
+        val waterMask: BooleanArray
+        val nightLights: ByteArray?
+        val acquiredEpoch: Int
+        synchronized(scratchLock) {
+            acquiredEpoch = trimEpoch
+            val hBuf = scratchHeight; scratchHeight = null
+            heightField = if (hBuf != null && hBuf.size == totalPx) hBuf else FloatArray(totalPx)
+            val wBuf = scratchWater; scratchWater = null
+            waterMask = if (wBuf != null && wBuf.size == totalPx) wBuf else BooleanArray(totalPx)
+            if (!reuseNormal) {
+                val lBuf = scratchLights; scratchLights = null
+                nightLights = if (lBuf != null && lBuf.size == totalPx) lBuf else ByteArray(totalPx)
+                nightLights.fill(0)
+            } else {
+                nightLights = null
+            }
+        }
 
         // Rich, realistic satellite-inspired color palette for Biomes mode
         val colTrench = 0x051933
@@ -466,8 +470,8 @@ object HdPlanetTextureBaker {
             }
         }
 
-        // Stamp glowing night-side amber city/harbor clusters & coastal sprawl
-        fun stampCity(cx: Int, cy: Int, radius: Int, peak: Int) {
+        // Stamp glowing night-side amber city/harbor clusters & coastal sprawl (skipped when reusing normal map)
+        fun stampCity(lightsBuf: ByteArray, cx: Int, cy: Int, radius: Int, peak: Int) {
             for (dy in -radius..radius) {
                 val wy = (cy + dy).coerceIn(0, h - 1)
                 for (dx in -radius..radius) {
@@ -479,18 +483,22 @@ object HdPlanetTextureBaker {
                     val fall = (1f - sqrt(d2.toFloat()) / (radius + 0.5f))
                     val sparkle = 0.65f + hash2(wx, wy, seedInt xor 0xBEEF) * 0.55f
                     val valAmt = (peak * fall * fall * sparkle).toInt().coerceIn(0, 255)
-                    val cur = nightLights[idx].toInt() and 0xFF
-                    if (valAmt > cur) nightLights[idx] = valAmt.toByte()
+                    val cur = lightsBuf[idx].toInt() and 0xFF
+                    if (valAmt > cur) lightsBuf[idx] = valAmt.toByte()
                 }
             }
         }
 
-        val sortedRegions = atlas.regions.sortedByDescending { it.areaWeight }
+        val orderedRegions = atlas.regions.sortedBy { it.regionId }
+        val worldRegionByOrder = world.regions.associateBy { it.orderIndex }
         val placements = ArrayList<PlanetRegionPlacement>(atlas.regions.size)
-        val pinsByRegion = world.pins.groupBy { it.regionId }
+        val pinsByRegion = if (!reuseNormal) world.pins.groupBy { it.regionId } else emptyMap()
 
-        sortedRegions.forEachIndexed { idx, pr ->
-            val mappedWorldRegion = world.regions.getOrNull(idx % world.regions.size.coerceAtLeast(1))
+        orderedRegions.forEachIndexed { idx, pr ->
+            val mappedWorldRegion = worldRegionByOrder[pr.regionId - 1]
+                ?: if (world.regions.isNotEmpty()) {
+                    world.regions[((pr.regionId - 1).coerceAtLeast(0)) % world.regions.size]
+                } else null
             val targetId = mappedWorldRegion?.id ?: world.regions.firstOrNull()?.id.orEmpty()
             val displayName = mappedWorldRegion?.name ?: pr.name
             val tint = if (darkTheme) pr.darkTintArgb else pr.lightTintArgb
@@ -506,30 +514,33 @@ object HdPlanetTextureBaker {
                     tintArgb = tint
                 )
             )
-            // Primary harbor & capital metropolitan glow
-            val lx = (((pr.port.lonDeg + 180f) / 360f) * w).toInt()
-            val ly = (((90f - pr.port.latDeg) / 180f) * h).toInt()
-            stampCity(lx, ly, (w / 100).coerceAtLeast(4), 255)
+            if (nightLights != null) {
+                // Primary harbor & capital metropolitan glow
+                val lx = (((pr.port.lonDeg + 180f) / 360f) * w).toInt()
+                val ly = (((90f - pr.port.latDeg) / 180f) * h).toInt()
+                stampCity(nightLights, lx, ly, (w / 100).coerceAtLeast(4), 255)
 
-            val ax = (((pr.anchorCoord.lonDeg + 180f) / 360f) * w).toInt()
-            val ay = (((90f - pr.anchorCoord.latDeg) / 180f) * h).toInt()
-            stampCity(ax, ay, (w / 110).coerceAtLeast(3), 240)
+                val ax = (((pr.anchorCoord.lonDeg + 180f) / 360f) * w).toInt()
+                val ay = (((90f - pr.anchorCoord.latDeg) / 180f) * h).toInt()
+                stampCity(nightLights, ax, ay, (w / 110).coerceAtLeast(3), 240)
 
-            // Secondary highway satellite towns
-            val count = (pinsByRegion[mappedWorldRegion?.id].orEmpty().size).coerceIn(3, 8)
-            for (s in 0 until count) {
-                val ang = s * 1.13f + idx * 0.7f
-                val dist = (w / 64f) * (0.6f + hash2(s, idx, seedInt) * 1.4f)
-                val sx = (ax + cos(ang) * dist).toInt()
-                val sy = (ay + sin(ang) * dist * 0.75f).toInt()
-                stampCity(sx, sy, 3, 210)
+                // Secondary highway satellite towns
+                val count = (pinsByRegion[mappedWorldRegion?.id].orEmpty().size).coerceIn(3, 8)
+                for (s in 0 until count) {
+                    val ang = s * 1.13f + idx * 0.7f
+                    val dist = (w / 64f) * (0.6f + hash2(s, idx, seedInt) * 1.4f)
+                    val sx = (ax + cos(ang) * dist).toInt()
+                    val sy = (ay + sin(ang) * dist * 0.75f).toInt()
+                    stampCity(nightLights, sx, sy, 3, 210)
+                }
             }
         }
 
         // Pass 2: Analytical Sobel tangent-space normals + water specular mask + night lights (skipped if geo unchanged!)
-        if (!reuseNormal) {
+        if (!reuseNormal && nightLights != null) {
             val normalStrength = 7.5f
             for (py in 0 until h) {
+                onRow?.invoke(py)
                 val yUp = (py - 1).coerceAtLeast(0) * w
                 val yMid = py * w
                 val yDn = (py + 1).coerceAtMost(h - 1) * w
@@ -579,6 +590,7 @@ object HdPlanetTextureBaker {
             val cloudDensity = (atlas.settings.cloudDensity).coerceIn(0.1f, 1.0f)
             val baked = ByteArray(CLOUD_W * CLOUD_H)
             for (cy in 0 until CLOUD_H) {
+                onRow?.invoke(cy)
                 val v = (cy + 0.5f) / CLOUD_H
                 val latRad = ((0.5f - v) * PI).toFloat()
                 val band = 0.08f * sin(abs(latRad) * 3.0f)
@@ -613,7 +625,7 @@ object HdPlanetTextureBaker {
             if (trimEpoch == acquiredEpoch) {
                 scratchHeight = heightField
                 scratchWater = waterMask
-                scratchLights = nightLights
+                if (nightLights != null) scratchLights = nightLights
             }
         }
 
@@ -633,7 +645,7 @@ object HdPlanetTextureBaker {
             regionIdMap = pickMap,
             placements = placements,
             planetaryAtlas = atlas,
-            settingsHash = "${world.id}_${world.seed}_${atlas.settings.shareCode()}_${atlas.settings.splitSuperContinents}_${layerMode.name}_${darkTheme}_$pinsSig",
+            settingsHash = "${world.id}_${world.seed}_${atlas.settings.shareCode()}_${atlas.settings.splitSuperContinents}_${layerMode.name}_${darkTheme}_${pinsSig}_${w}x${h}",
             normalHash = geoKey,
             cloudHash = cloudDensityKey,
             pickHash = pickKey

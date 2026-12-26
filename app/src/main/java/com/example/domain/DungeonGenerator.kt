@@ -1,6 +1,5 @@
 package com.example.domain
 
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -80,18 +79,52 @@ data class DungeonFloor(
         if (inBounds(x, y)) tiles[index(x, y)] = tile
     }
 
-    override fun equals(other: Any?): Boolean =
-        other is DungeonFloor && floorNumber == other.floorNumber && label == other.label &&
-            width == other.width && height == other.height && tiles.contentEquals(other.tiles)
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DungeonFloor) return false
+        return floorNumber == other.floorNumber &&
+            label == other.label &&
+            width == other.width &&
+            height == other.height &&
+            tiles.contentEquals(other.tiles) &&
+            rooms == other.rooms &&
+            entranceX == other.entranceX &&
+            entranceY == other.entranceY &&
+            exitX == other.exitX &&
+            exitY == other.exitY &&
+            theme == other.theme &&
+            bossSpeciesId == other.bossSpeciesId &&
+            bossName == other.bossName &&
+            bossLevel == other.bossLevel &&
+            lootTable == other.lootTable
+    }
 
-    override fun hashCode(): Int = 31 * floorNumber + tiles.contentHashCode()
+    override fun hashCode(): Int {
+        var result = floorNumber
+        result = 31 * result + label.hashCode()
+        result = 31 * result + width
+        result = 31 * result + height
+        result = 31 * result + tiles.contentHashCode()
+        result = 31 * result + rooms.hashCode()
+        result = 31 * result + entranceX
+        result = 31 * result + entranceY
+        result = 31 * result + exitX
+        result = 31 * result + exitY
+        result = 31 * result + theme.hashCode()
+        result = 31 * result + bossSpeciesId
+        result = 31 * result + bossName.hashCode()
+        result = 31 * result + bossLevel
+        result = 31 * result + lootTable.hashCode()
+        return result
+    }
 }
 
 data class GeneratedDungeon(
     val pinId: String,
     val name: String,
     val theme: DungeonTheme,
-    val floors: List<DungeonFloor>
+    val floors: List<DungeonFloor>,
+    val encounterTable: List<EncounterSlot> = emptyList()
 )
 
 object DungeonGenerator {
@@ -110,34 +143,78 @@ object DungeonGenerator {
         else -> DungeonTheme.CAVE
     }
 
+    /** Preferred Pokémon types weighted upward inside a dungeon of [theme]. */
+    fun preferredTypesFor(
+        theme: DungeonTheme,
+        biome: TtrpgBiome? = null,
+        specialtyType: PokeType? = null
+    ): Set<PokeType> {
+        val base = when (theme) {
+            DungeonTheme.VOLCANO -> setOf(PokeType.FIRE, PokeType.ROCK, PokeType.GROUND)
+            DungeonTheme.ICE_CAVERN -> setOf(PokeType.ICE, PokeType.WATER, PokeType.STEEL)
+            DungeonTheme.SHRINE -> setOf(PokeType.GHOST, PokeType.PSYCHIC, PokeType.FAIRY, PokeType.DRAGON)
+            DungeonTheme.RUINS -> setOf(PokeType.GHOST, PokeType.PSYCHIC, PokeType.ROCK, PokeType.GROUND)
+            DungeonTheme.VICTORY_ROAD -> setOf(PokeType.FIGHTING, PokeType.ROCK, PokeType.STEEL, PokeType.DRAGON)
+            DungeonTheme.CAVE -> setOf(PokeType.ROCK, PokeType.GROUND, PokeType.DARK, PokeType.POISON)
+        }
+        val waterBiome = biome != null && (biome.isWater || biome == TtrpgBiome.BEACH_COAST || biome == TtrpgBiome.SWAMP_MARSH)
+        return buildSet {
+            addAll(base)
+            if (waterBiome) add(PokeType.WATER)
+            if (specialtyType != null) add(specialtyType)
+        }
+    }
+
     fun generateDungeon(
         pin: TtrpgPin,
         region: TtrpgRegion,
         allPokemon: List<PokemonSummary>,
         allowedGens: Set<Int>
     ): GeneratedDungeon {
-        val theme = themeFor(pin, region.biomeAt(pin.tileX, pin.tileY))
+        val biome = region.biomeAt(pin.tileX, pin.tileY)
+        val theme = themeFor(pin, biome)
         val floorCount = when (pin.category) {
             TtrpgPinCategory.SHRINE -> 2
             TtrpgPinCategory.LEAGUE -> 2
             else -> 3
         }
-        val biome = region.biomeAt(pin.tileX, pin.tileY)
-        val table = PokemonEcologyEngine.buildEncounterTable(
+        val encounterBiome = when (theme) {
+            DungeonTheme.VOLCANO -> TtrpgBiome.VOLCANIC_CALDERA
+            DungeonTheme.ICE_CAVERN -> TtrpgBiome.SNOW_ALPINE
+            DungeonTheme.RUINS, DungeonTheme.SHRINE -> TtrpgBiome.ANCIENT_RUINS
+            DungeonTheme.VICTORY_ROAD -> TtrpgBiome.VICTORY_PASS
+            DungeonTheme.CAVE -> biome
+        }
+        val preferredTypes = preferredTypesFor(theme, biome, pin.specialtyType)
+        val rawTable = PokemonEcologyEngine.buildEncounterTable(
             allPokemon = allPokemon,
-            biome = biome,
+            biome = encounterBiome,
             regionMinLevel = pin.recommendedLevel.coerceAtLeast(8),
             regionMaxLevel = (pin.recommendedLevel + 14).coerceAtMost(90),
             tileDifficulty = 0.8f,
             allowedGens = allowedGens,
             seed = region.seed xor pin.id.hashCode().toLong()
         )
+        val table = rawTable.map { slot ->
+            val themeMatch = slot.types.any { it in preferredTypes }
+            val specialtyMatch = pin.specialtyType != null && pin.specialtyType in slot.types
+            val mult = when {
+                specialtyMatch -> 4
+                themeMatch -> 3
+                else -> 1
+            }
+            if (mult > 1) slot.copy(weight = (slot.weight * mult).coerceAtLeast(1)) else slot
+        }.sortedByDescending { it.weight }
         val linkedBossId = pin.linkedPokemonIds.firstOrNull()
-        val fallbackBoss = table.lastOrNull { it.rarityLabel == "Secret" || it.rarityLabel == "Rare" } ?: table.firstOrNull()
+        val rarePool = table.filter { it.rarityLabel == "Secret" || it.rarityLabel == "Rare" }
+        val fallbackBoss = rarePool.lastOrNull { slot -> slot.types.any { it in preferredTypes } }
+            ?: rarePool.lastOrNull()
+            ?: table.firstOrNull { slot -> slot.types.any { it in preferredTypes } }
+            ?: table.firstOrNull()
         val bossSpeciesId = linkedBossId ?: fallbackBoss?.pokemonId ?: 248
         val bossName = allPokemon.firstOrNull { it.id == bossSpeciesId }?.displayName
-            ?: fallbackBoss?.displayName
-            ?: "Guardian"
+            ?: fallbackBoss?.takeIf { it.pokemonId == bossSpeciesId }?.displayName
+            ?: PokemonTaxonomy.curatedName(bossSpeciesId)
 
         val floors = (1..floorCount).map { floorNum ->
             generateFloor(
@@ -154,7 +231,8 @@ object DungeonGenerator {
             pinId = pin.id,
             name = pin.title,
             theme = theme,
-            floors = floors
+            floors = floors,
+            encounterTable = table
         )
     }
 
@@ -287,16 +365,21 @@ object DungeonGenerator {
         }
         val hasKey = tiles.any { it == DungeonTile.KEY_PEDESTAL }
         if (hasKey) {
-            val doorCandidates = listOf(
-                finalRoom.x - 1 to finalRoom.cy,
-                finalRoom.cx to finalRoom.y - 1,
-                finalRoom.x + finalRoom.w to finalRoom.cy,
-                finalRoom.cx to finalRoom.y + finalRoom.h
-            )
-            for ((dx, dy) in doorCandidates) {
-                if (tileAt(dx, dy) == DungeonTile.CORRIDOR) {
-                    setTile(dx, dy, DungeonTile.LOCKED_DOOR)
-                    break
+            // Scan the full perimeter of finalRoom so off-center corridor entries also receive locked doors.
+            for (y in finalRoom.y until finalRoom.y + finalRoom.h) {
+                if (tileAt(finalRoom.x - 1, y) == DungeonTile.CORRIDOR) {
+                    setTile(finalRoom.x - 1, y, DungeonTile.LOCKED_DOOR)
+                }
+                if (tileAt(finalRoom.x + finalRoom.w, y) == DungeonTile.CORRIDOR) {
+                    setTile(finalRoom.x + finalRoom.w, y, DungeonTile.LOCKED_DOOR)
+                }
+            }
+            for (x in finalRoom.x until finalRoom.x + finalRoom.w) {
+                if (tileAt(x, finalRoom.y - 1) == DungeonTile.CORRIDOR) {
+                    setTile(x, finalRoom.y - 1, DungeonTile.LOCKED_DOOR)
+                }
+                if (tileAt(x, finalRoom.y + finalRoom.h) == DungeonTile.CORRIDOR) {
+                    setTile(x, finalRoom.y + finalRoom.h, DungeonTile.LOCKED_DOOR)
                 }
             }
         }
@@ -355,22 +438,52 @@ object DungeonGenerator {
 
     /** Simple BFS connectivity verification used by tests and generator sanity checks. */
     fun isConnected(floor: DungeonFloor): Boolean {
-        val visited = BooleanArray(floor.width * floor.height)
-        val queue = ArrayDeque<Pair<Int, Int>>()
-        queue.add(floor.entranceX to floor.entranceY)
-        visited[floor.index(floor.entranceX, floor.entranceY)] = true
-        while (queue.isNotEmpty()) {
-            val (x, y) = queue.removeFirst()
-            if (x == floor.exitX && y == floor.exitY) return true
-            for ((dx, dy) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
-                val nx = x + dx
-                val ny = y + dy
-                if (!floor.inBounds(nx, ny)) continue
-                val idx = floor.index(nx, ny)
-                val nextTile = floor.tileAt(nx, ny)
-                if (!visited[idx] && (nextTile.walkable || nextTile == DungeonTile.LOCKED_DOOR)) {
-                    visited[idx] = true
-                    queue.add(nx to ny)
+        val w = floor.width
+        val h = floor.height
+        val total = w * h
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+        val startIdx = floor.index(floor.entranceX, floor.entranceY)
+        val exitIdx = floor.index(floor.exitX, floor.exitY)
+        visited[startIdx] = true
+        queue[tail++] = startIdx
+        while (head < tail) {
+            val cur = queue[head++]
+            if (cur == exitIdx) return true
+            val cx = cur % w
+            val cy = cur / w
+            if (cx > 0) {
+                val ni = cur - 1
+                val t = floor.tiles[ni]
+                if (!visited[ni] && (t.walkable || t == DungeonTile.LOCKED_DOOR)) {
+                    visited[ni] = true
+                    queue[tail++] = ni
+                }
+            }
+            if (cx < w - 1) {
+                val ni = cur + 1
+                val t = floor.tiles[ni]
+                if (!visited[ni] && (t.walkable || t == DungeonTile.LOCKED_DOOR)) {
+                    visited[ni] = true
+                    queue[tail++] = ni
+                }
+            }
+            if (cy > 0) {
+                val ni = cur - w
+                val t = floor.tiles[ni]
+                if (!visited[ni] && (t.walkable || t == DungeonTile.LOCKED_DOOR)) {
+                    visited[ni] = true
+                    queue[tail++] = ni
+                }
+            }
+            if (cy < h - 1) {
+                val ni = cur + w
+                val t = floor.tiles[ni]
+                if (!visited[ni] && (t.walkable || t == DungeonTile.LOCKED_DOOR)) {
+                    visited[ni] = true
+                    queue[tail++] = ni
                 }
             }
         }

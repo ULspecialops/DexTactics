@@ -30,7 +30,11 @@ data class TravelPlan(
 
 object WorldTravelPlanner {
 
-    private val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+    private val DIR_DX = intArrayOf(1, -1, 0, 0)
+    private val DIR_DY = intArrayOf(0, 0, 1, -1)
+
+    fun packTileKey(x: Int, y: Int): Long =
+        (x.toLong() shl 32) or (y.toLong() and 0xFFFFFFFFL)
 
     fun planRoute(
         region: TtrpgRegion,
@@ -39,7 +43,8 @@ object WorldTravelPlanner {
         destX: Int,
         destY: Int,
         allowDeepSea: Boolean = true,
-        weather: RegionWeather = RegionWeather.CLEAR
+        weather: RegionWeather = RegionWeather.CLEAR,
+        outbreakTiles: Set<Long>? = null
     ): TravelPlan? {
         if (!region.inBounds(startX, startY) || !region.inBounds(destX, destY)) return null
         if (startX == destX && startY == destY) {
@@ -66,22 +71,26 @@ object WorldTravelPlanner {
         val goalIdx = region.index(destX, destY)
         gScore[startIdx] = 0f
 
-        data class Node(val idx: Int, val f: Float)
-        val open = PriorityQueue<Node>(11, compareBy { it.f })
-        open.add(Node(startIdx, heuristic(startX, startY, destX, destY)))
+        val open = PriorityQueue<Long>(11, compareBy { it ushr 32 })
+        fun packNode(f: Float, idx: Int): Long {
+            val fi = (f * 1024f).toInt().coerceIn(0, 0x7FFF_FFFF)
+            return (fi.toLong() shl 32) or (idx.toLong() and 0xFFFFFFFFL)
+        }
+        open.add(packNode(heuristic(startX, startY, destX, destY), startIdx))
 
         while (open.isNotEmpty()) {
-            val current = open.poll() ?: break
-            if (current.idx == goalIdx) break
-            if (closed[current.idx]) continue
-            closed[current.idx] = true
+            val packed = open.poll() ?: break
+            val curIdx = (packed and 0xFFFFFFFFL).toInt()
+            if (curIdx == goalIdx) break
+            if (closed[curIdx]) continue
+            closed[curIdx] = true
 
-            val cx = current.idx % w
-            val cy = current.idx / w
+            val cx = curIdx % w
+            val cy = curIdx / w
 
-            for ((dx, dy) in dirs) {
-                val nx = cx + dx
-                val ny = cy + dy
+            for (d in 0..3) {
+                val nx = cx + DIR_DX[d]
+                val ny = cy + DIR_DY[d]
                 if (!region.inBounds(nx, ny)) continue
                 val nIdx = region.index(nx, ny)
                 if (closed[nIdx]) continue
@@ -89,12 +98,12 @@ object WorldTravelPlanner {
                 val biome = region.biomeAt(nx, ny)
                 if (!allowDeepSea && biome == TtrpgBiome.DEEP_OCEAN && region.roadAt(nx, ny) == 0) continue
 
-                val stepCost = moveCostForTile(region, nx, ny)
-                val tentativeG = gScore[current.idx] + stepCost
+                val stepCost = moveCostForTile(region, nx, ny, weather, outbreakTiles)
+                val tentativeG = gScore[curIdx] + stepCost
                 if (tentativeG < gScore[nIdx]) {
-                    cameFrom[nIdx] = current.idx
+                    cameFrom[nIdx] = curIdx
                     gScore[nIdx] = tentativeG
-                    open.add(Node(nIdx, tentativeG + heuristic(nx, ny, destX, destY)))
+                    open.add(packNode(tentativeG + heuristic(nx, ny, destX, destY), nIdx))
                 }
             }
         }
@@ -106,7 +115,7 @@ object WorldTravelPlanner {
         while (cur != -1) {
             val x = cur % w
             val y = cur / w
-            val cost = if (cur == startIdx) 0f else moveCostForTile(region, x, y)
+            val cost = if (cur == startIdx) 0f else moveCostForTile(region, x, y, weather, outbreakTiles)
             reversed += TravelStep(x, y, cost)
             cur = cameFrom[cur]
         }
@@ -165,22 +174,52 @@ object WorldTravelPlanner {
         )
     }
 
-    /** Roads, bridges, and piers cut travel cost sharply so A* naturally follows Pokémon Routes. */
-    fun moveCostForTile(region: TtrpgRegion, x: Int, y: Int): Float {
+    /** Roads, bridges, and piers cut travel cost sharply; weather and outbreaks add detour hazard penalties. */
+    fun moveCostForTile(
+        region: TtrpgRegion,
+        x: Int,
+        y: Int,
+        weather: RegionWeather = RegionWeather.CLEAR,
+        outbreakTiles: Set<Long>? = null
+    ): Float {
         val road = region.roadAt(x, y)
-        if (road == 2) return 0.70f // Bridge / ferry lane
-        if (road == 1) return 0.60f // Paved Route
-        val biome = region.biomeAt(x, y)
-        return when (biome) {
-            TtrpgBiome.URBAN_METRO, TtrpgBiome.HARBOR_PIER -> 0.55f
-            TtrpgBiome.GRASSLAND, TtrpgBiome.MEADOW_FLOWER, TtrpgBiome.BEACH_COAST -> 1.15f
-            TtrpgBiome.TEMPERATE_FOREST, TtrpgBiome.HIGHLAND_HILLS, TtrpgBiome.DESERT_DUNES,
-            TtrpgBiome.BADLANDS_CANYON, TtrpgBiome.TUNDRA, TtrpgBiome.ANCIENT_RUINS -> 1.85f
-            TtrpgBiome.COASTAL_SEA, TtrpgBiome.FRESHWATER_LAKE -> 2.10f
-            TtrpgBiome.JUNGLE, TtrpgBiome.SWAMP_MARSH, TtrpgBiome.VICTORY_PASS -> 2.50f
-            TtrpgBiome.MOUNTAIN_PEAK, TtrpgBiome.VOLCANIC_CALDERA, TtrpgBiome.SNOW_ALPINE,
-            TtrpgBiome.DEEP_OCEAN -> 3.60f
+        var cost = when (road) {
+            2 -> 0.70f // Bridge / ferry lane
+            1 -> 0.60f // Paved Route
+            else -> when (region.biomeAt(x, y)) {
+                TtrpgBiome.URBAN_METRO, TtrpgBiome.HARBOR_PIER -> 0.55f
+                TtrpgBiome.GRASSLAND, TtrpgBiome.MEADOW_FLOWER, TtrpgBiome.BEACH_COAST -> 1.15f
+                TtrpgBiome.TEMPERATE_FOREST, TtrpgBiome.HIGHLAND_HILLS, TtrpgBiome.DESERT_DUNES,
+                TtrpgBiome.BADLANDS_CANYON, TtrpgBiome.TUNDRA, TtrpgBiome.ANCIENT_RUINS -> 1.85f
+                TtrpgBiome.COASTAL_SEA, TtrpgBiome.FRESHWATER_LAKE -> 2.10f
+                TtrpgBiome.JUNGLE, TtrpgBiome.SWAMP_MARSH, TtrpgBiome.VICTORY_PASS -> 2.50f
+                TtrpgBiome.MOUNTAIN_PEAK, TtrpgBiome.VOLCANIC_CALDERA, TtrpgBiome.SNOW_ALPINE,
+                TtrpgBiome.DEEP_OCEAN -> 3.60f
+            }
         }
+        if (road == 0) {
+            val biome = region.biomeAt(x, y)
+            when (weather) {
+                RegionWeather.STORM -> when (biome) {
+                    TtrpgBiome.DEEP_OCEAN, TtrpgBiome.MOUNTAIN_PEAK, TtrpgBiome.SNOW_ALPINE -> cost += 1.4f
+                    TtrpgBiome.COASTAL_SEA, TtrpgBiome.HIGHLAND_HILLS -> cost += 0.6f
+                    else -> {}
+                }
+                RegionWeather.SNOW -> when (biome) {
+                    TtrpgBiome.SNOW_ALPINE, TtrpgBiome.MOUNTAIN_PEAK, TtrpgBiome.TUNDRA -> cost += 0.8f
+                    else -> {}
+                }
+                RegionWeather.SAND -> when (biome) {
+                    TtrpgBiome.DESERT_DUNES, TtrpgBiome.BADLANDS_CANYON -> cost += 0.8f
+                    else -> {}
+                }
+                else -> {}
+            }
+        }
+        if (outbreakTiles != null && packTileKey(x, y) in outbreakTiles) {
+            cost += 1.8f
+        }
+        return cost
     }
 
     /** Probability (0..100) that stepping onto this tile triggers a random wild encounter. */

@@ -1417,7 +1417,9 @@ class DexRepository(
     private fun TtrpgRegionEntity.toDomain(): TtrpgRegion {
         val safeW = width.coerceIn(1, 512)
         val safeH = height.coerceIn(1, 512)
-        val size = Math.multiplyExact(safeW, safeH)
+        val sizeLong = safeW.toLong() * safeH.toLong()
+        require(sizeLong in 1L..(512L * 512L)) { "Invalid region dimensions: ${safeW}x${safeH}" }
+        val size = sizeLong.toInt()
         return TtrpgRegion(
             id = id,
             worldId = worldId,

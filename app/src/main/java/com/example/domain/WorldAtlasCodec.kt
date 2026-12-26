@@ -18,6 +18,12 @@ object WorldAtlasCodec {
     private const val B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     private const val MAX_INFLATED_BYTES = 16 * 1024 * 1024 // 16 MB zip-bomb safety cap
     private const val MAX_REGION_DIM = 512
+    private const val MAX_REGION_PIXELS = MAX_REGION_DIM * MAX_REGION_DIM
+    private const val MAX_REGIONS = 64
+    private const val MAX_TOTAL_PIXELS = 4 * 1024 * 1024
+    private val B64_DECODE_TABLE = IntArray(128) { -1 }.apply {
+        B64.forEachIndexed { idx, ch -> this[ch.code] = idx }
+    }
 
     /** Exports world in compact DEFLATE-compressed `dextactics-atlas-v2` envelope by default. */
     fun exportWorld(world: TtrpgWorld, compressed: Boolean = true): String {
@@ -36,8 +42,15 @@ object WorldAtlasCodec {
     /** Exports uncompressed `dextactics-atlas-v1` JSON for debugging or legacy tools. */
     fun exportWorldLegacyJson(world: TtrpgWorld): String = buildWorldJson(world, compact = false)
 
-    fun encodeDossier(dossier: LocationDossier?): String {
-        if (dossier == null) return ""
+    fun encodeDossier(dossier: LocationDossier?): String =
+        dossier?.let { dossierToJson(it).toString() }.orEmpty()
+
+    fun decodeDossier(raw: String): LocationDossier? {
+        if (raw.isBlank()) return null
+        return runCatching { dossierFromJson(JSONObject(raw)) }.getOrNull()
+    }
+
+    private fun dossierToJson(dossier: LocationDossier): JSONObject {
         val obj = JSONObject()
         obj.put("leaderName", dossier.leaderName)
         obj.put("leaderTitle", dossier.leaderTitle)
@@ -55,47 +68,44 @@ object WorldAtlasCodec {
             })
         }
         obj.put("leaderTeam", teamArr)
-        return obj.toString()
+        return obj
     }
 
-    fun decodeDossier(raw: String): LocationDossier? {
-        if (raw.isBlank()) return null
-        return runCatching {
-            val obj = JSONObject(raw)
-            val svcsArr = obj.optJSONArray("services")
-            val services = buildList {
-                if (svcsArr != null) {
-                    for (i in 0 until svcsArr.length()) {
-                        runCatching { TownService.valueOf(svcsArr.getString(i)) }.getOrNull()?.let { add(it) }
-                    }
+    private fun dossierFromJson(obj: JSONObject): LocationDossier {
+        val svcsArr = obj.optJSONArray("services")
+        val services = buildList {
+            if (svcsArr != null) {
+                for (i in 0 until svcsArr.length()) {
+                    runCatching { TownService.valueOf(svcsArr.getString(i)) }.getOrNull()?.let { add(it) }
                 }
             }
-            val teamArr = obj.optJSONArray("leaderTeam")
-            val team = buildList {
-                if (teamArr != null) {
-                    for (i in 0 until teamArr.length()) {
-                        val s = teamArr.getJSONObject(i)
-                        add(
-                            LeaderPokemonSlot(
-                                pokemonId = s.getInt("pokemonId"),
-                                displayName = s.optString("displayName", "#${s.getInt("pokemonId")}"),
-                                level = s.optInt("level", 25).coerceIn(1, 100),
-                                role = s.optString("role", "Partner")
-                            )
+        }
+        val teamArr = obj.optJSONArray("leaderTeam")
+        val team = buildList {
+            if (teamArr != null) {
+                for (i in 0 until teamArr.length()) {
+                    val s = teamArr.getJSONObject(i)
+                    val pokeId = s.getInt("pokemonId")
+                    add(
+                        LeaderPokemonSlot(
+                            pokemonId = pokeId,
+                            displayName = s.optString("displayName", "#$pokeId"),
+                            level = s.optInt("level", 25).coerceIn(1, 100),
+                            role = s.optString("role", "Partner")
                         )
-                    }
+                    )
                 }
             }
-            LocationDossier(
-                leaderName = obj.optString("leaderName", ""),
-                leaderTitle = obj.optString("leaderTitle", ""),
-                badgeName = obj.optString("badgeName", ""),
-                leaderQuote = obj.optString("leaderQuote", ""),
-                leaderTeam = team,
-                services = services,
-                flavorText = obj.optString("flavorText", "")
-            )
-        }.getOrNull()
+        }
+        return LocationDossier(
+            leaderName = obj.optString("leaderName", ""),
+            leaderTitle = obj.optString("leaderTitle", ""),
+            badgeName = obj.optString("badgeName", ""),
+            leaderQuote = obj.optString("leaderQuote", ""),
+            leaderTeam = team,
+            services = services,
+            flavorText = obj.optString("flavorText", "")
+        )
     }
 
     private fun buildWorldJson(world: TtrpgWorld, compact: Boolean): String {
@@ -173,7 +183,7 @@ object WorldAtlasCodec {
                 put("linkedPokemonIds", JSONArray(p.linkedPokemonIds))
                 put("note", p.note)
                 put("discovered", p.discovered)
-                p.dossier?.let { put("dossier", JSONObject(encodeDossier(it))) }
+                p.dossier?.let { put("dossier", dossierToJson(it)) }
             })
         }
         root.put("pins", pinsArr)
@@ -206,6 +216,10 @@ object WorldAtlasCodec {
 
         val regions = mutableListOf<TtrpgRegion>()
         val regionsArr = root.getJSONArray("regions")
+        require(regionsArr.length() in 0..MAX_REGIONS) {
+            "Atlas region count (${regionsArr.length()}) exceeds limit ($MAX_REGIONS)"
+        }
+        var totalPixels = 0L
         for (i in 0 until regionsArr.length()) {
             val o = regionsArr.getJSONObject(i)
             val w = o.getInt("width")
@@ -213,7 +227,15 @@ object WorldAtlasCodec {
             require(w in 1..MAX_REGION_DIM && h in 1..MAX_REGION_DIM) {
                 "Invalid region dimensions: ${w}x${h}"
             }
-            val size = Math.multiplyExact(w, h)
+            val sizeLong = w.toLong() * h.toLong()
+            require(sizeLong in 1L..MAX_REGION_PIXELS.toLong()) {
+                "Invalid region pixel count: ${w}x${h}"
+            }
+            totalPixels += sizeLong
+            require(totalPixels <= MAX_TOTAL_PIXELS.toLong()) {
+                "Total atlas pixel count exceeds limit ($MAX_TOTAL_PIXELS)"
+            }
+            val size = sizeLong.toInt()
             val routeLabels = buildList {
                 val rlArr = o.optJSONArray("routeLabels")
                 if (rlArr != null) {
@@ -277,11 +299,22 @@ object WorldAtlasCodec {
             }
         }
 
+        val regionDimsById = HashMap<String, Pair<Int, Int>>(regions.size * 2)
+        for (r in regions) {
+            regionDimsById[r.id] = r.width to r.height
+        }
+
         val pins = mutableListOf<TtrpgPin>()
         val pinsArr = root.optJSONArray("pins")
         if (pinsArr != null) {
             for (i in 0 until pinsArr.length()) {
                 val o = pinsArr.getJSONObject(i)
+                val regionId = o.getString("regionId")
+                val dims = regionDimsById[regionId]
+                val rawX = o.getInt("tileX")
+                val rawY = o.getInt("tileY")
+                val clampedX = if (dims != null) rawX.coerceIn(0, (dims.first - 1).coerceAtLeast(0)) else rawX.coerceAtLeast(0)
+                val clampedY = if (dims != null) rawY.coerceIn(0, (dims.second - 1).coerceAtLeast(0)) else rawY.coerceAtLeast(0)
                 val pokeArr = o.optJSONArray("linkedPokemonIds")
                 val linkedIds = buildList {
                     if (pokeArr != null) {
@@ -293,9 +326,9 @@ object WorldAtlasCodec {
                 val dossierObj = o.optJSONObject("dossier")
                 pins += TtrpgPin(
                     id = o.getString("id"),
-                    regionId = o.getString("regionId"),
-                    tileX = o.getInt("tileX"),
-                    tileY = o.getInt("tileY"),
+                    regionId = regionId,
+                    tileX = clampedX,
+                    tileY = clampedY,
                     category = category,
                     title = o.getString("title"),
                     specialtyType = PokeType.fromApi(o.optString("specialtyType", "")),
@@ -303,7 +336,7 @@ object WorldAtlasCodec {
                     linkedPokemonIds = linkedIds,
                     note = o.optString("note", ""),
                     discovered = o.optBoolean("discovered", !category.secretByDefault),
-                    dossier = dossierObj?.let { decodeDossier(it.toString()) }
+                    dossier = dossierObj?.let { runCatching { dossierFromJson(it) }.getOrNull() }
                 )
             }
         }
@@ -351,10 +384,8 @@ object WorldAtlasCodec {
             while (!inflater.finished()) {
                 val count = inflater.inflate(buf)
                 if (count == 0) {
-                    if (inflater.needsInput() || inflater.needsDictionary()) {
-                        throw IllegalArgumentException("Corrupted or truncated compressed atlas payload")
-                    }
-                    continue
+                    if (inflater.finished()) break
+                    throw IllegalArgumentException("Corrupted or truncated compressed atlas payload")
                 }
                 total += count
                 if (total > MAX_INFLATED_BYTES) {
@@ -384,28 +415,39 @@ object WorldAtlasCodec {
         return sb.toString()
     }
 
+    private fun isB64Whitespace(ch: Char): Boolean =
+        ch == '\n' || ch == '\r' || ch == ' ' || ch == '\t'
+
     private fun base64Decode(str: String): ByteArray {
         if (str.isEmpty()) return ByteArray(0)
-        val clean = str.filter { it != '\n' && it != '\r' && it != ' ' }
-        require(clean.length % 4 == 0) { "Invalid Base64 length" }
-        val table = IntArray(128) { -1 }
-        B64.forEachIndexed { idx, ch -> table[ch.code] = idx }
-        val out = ByteArrayOutputStream((clean.length * 3) / 4)
+        val len = str.length
+        val out = ByteArrayOutputStream((len * 3) / 4)
         var i = 0
-        while (i < clean.length) {
-            val ch0 = clean[i]; val ch1 = clean[i + 1]
-            val ch2 = clean[i + 2]; val ch3 = clean[i + 3]
-            val c0 = if (ch0.code < 128) table[ch0.code] else -1
-            val c1 = if (ch1.code < 128) table[ch1.code] else -1
+        while (true) {
+            while (i < len && isB64Whitespace(str[i])) i++
+            if (i >= len) break
+            val ch0 = str[i++]
+            while (i < len && isB64Whitespace(str[i])) i++
+            require(i < len) { "Invalid Base64 length" }
+            val ch1 = str[i++]
+            while (i < len && isB64Whitespace(str[i])) i++
+            require(i < len) { "Invalid Base64 length" }
+            val ch2 = str[i++]
+            while (i < len && isB64Whitespace(str[i])) i++
+            require(i < len) { "Invalid Base64 length" }
+            val ch3 = str[i++]
+
+            val c0 = if (ch0.code < 128) B64_DECODE_TABLE[ch0.code] else -1
+            val c1 = if (ch1.code < 128) B64_DECODE_TABLE[ch1.code] else -1
             val p2 = ch2 == '='
             val p3 = ch3 == '='
-            val c2 = if (p2) 0 else if (ch2.code < 128) table[ch2.code] else -1
-            val c3 = if (p3) 0 else if (ch3.code < 128) table[ch3.code] else -1
+            require(!(p2 && !p3)) { "Invalid Base64 padding" }
+            val c2 = if (p2) 0 else if (ch2.code < 128) B64_DECODE_TABLE[ch2.code] else -1
+            val c3 = if (p3) 0 else if (ch3.code < 128) B64_DECODE_TABLE[ch3.code] else -1
             require(c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) { "Invalid Base64 character" }
             out.write((c0 shl 2) or (c1 ushr 4))
             if (!p2) out.write(((c1 and 0x0F) shl 4) or (c2 ushr 2))
             if (!p3) out.write(((c2 and 0x03) shl 6) or c3)
-            i += 4
         }
         return out.toByteArray()
     }

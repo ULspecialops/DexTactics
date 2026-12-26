@@ -74,7 +74,7 @@ object NaturalWonderEngine {
             if (kind in usedKinds) return false
             if (picks.any { hypot((it.tileX - x).toDouble(), (it.tileY - y).toDouble()) < minSep }) return false
             val names = namesByKind.getValue(kind)
-            val hash = abs((region.seed xor (x * 73856093L) xor (y * 19349663L)).toInt())
+            val hash = (region.seed xor (x * 73856093L) xor (y * 19349663L)).toInt() and 0x7FFFFFFF
             val title = names[hash % names.size]
             val ratio = (elev / 100f).coerceIn(0f, 1f)
             val lv = (region.minLevel + (region.maxLevel - region.minLevel) * (0.45f + ratio * 0.45f)).toInt()
@@ -99,6 +99,7 @@ object NaturalWonderEngine {
         // Single fast strided scan for best candidate coordinate of each wonder kind
         val step = if (w * h > 7000) 2 else 1
         var bestFall: Triple<Int, Int, Int>? = null
+        var bestFallDrop = -1
         var bestPeak: Triple<Int, Int, Int>? = null
         var bestCaldera: Triple<Int, Int, Int>? = null
         var bestLake: Triple<Int, Int, Int>? = null
@@ -111,11 +112,17 @@ object NaturalWonderEngine {
                 val b = region.biomeAt(x, y)
                 val e = region.elevationAt(x, y)
                 val riv = region.riverAt(x, y)
-                val sElev = region.elevationAt(x, y + 1)
 
-                if (riv > 0 && e - sElev >= 9) {
-                    if (bestFall == null || (e - sElev) > bestFall.third) {
+                val nElev = region.elevationAt(x, y - 1)
+                val sElev = region.elevationAt(x, y + 1)
+                val wElev = region.elevationAt(x - 1, y)
+                val eElev = region.elevationAt(x + 1, y)
+                val maxDrop = maxOf(e - nElev, e - sElev, e - wElev, e - eElev)
+
+                if (riv > 0 && maxDrop >= 9) {
+                    if (bestFall == null || maxDrop > bestFallDrop) {
                         bestFall = Triple(x, y, e)
+                        bestFallDrop = maxDrop
                     }
                 }
                 if (b == TtrpgBiome.VOLCANIC_CALDERA && (bestCaldera == null || e > bestCaldera.third)) {
@@ -133,7 +140,11 @@ object NaturalWonderEngine {
                 if ((b == TtrpgBiome.JUNGLE || b == TtrpgBiome.TEMPERATE_FOREST) && (bestGrove == null || e > bestGrove.third)) {
                     bestGrove = Triple(x, y, e)
                 }
-                if (b == TtrpgBiome.BEACH_COAST || (!b.isWater && region.biomeAt(x, y + 1).isWater && e >= 34)) {
+                val touchesWater = region.biomeAt(x, y - 1).isWater ||
+                    region.biomeAt(x, y + 1).isWater ||
+                    region.biomeAt(x - 1, y).isWater ||
+                    region.biomeAt(x + 1, y).isWater
+                if (b == TtrpgBiome.BEACH_COAST || (!b.isWater && touchesWater && e >= 34)) {
                     if (bestCape == null || e > bestCape.third) {
                         bestCape = Triple(x, y, e)
                     }

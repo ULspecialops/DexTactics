@@ -32,11 +32,15 @@ data class WildCatchOutcome(
 
 object AtlasLeagueSyncEngine {
 
+    private val CLEARED_MARKER_REGEX = Regex("""\s*\[CLEARED]\s*""", RegexOption.IGNORE_CASE)
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val GENERIC_TITLES = setOf("gym", "league", "champion", "elite", "elite four", "badge")
+
     /**
      * Finds the matching Tools League node for an Atlas Gym/League pin without requiring schema changes.
      * Matches by:
-     *  1) Exact specialty type + tier (preferring uncleared or matching order),
-     *  2) Normalized title match,
+     *  1) Normalized title / leader match (preferring same regionKey),
+     *  2) Exact specialty type + tier (preferring same regionKey, then closest levelCap),
      *  3) Same-tier ordinal fallback within the world's gym/league pin list.
      */
     fun findMatchingNodeForPin(
@@ -49,20 +53,32 @@ object AtlasLeagueSyncEngine {
 
         val sortedNodes = nodes.sortedBy { it.orderIndex }
         val pinTitleNorm = normalize(pin.title)
+        val levelComparator = compareBy<GymLeagueNodeModel>(
+            { if (it.regionKey == pin.regionId) 0 else 1 },
+            { kotlin.math.abs(it.levelCap - pin.recommendedLevel) },
+            { it.orderIndex }
+        )
 
-        // 1. Exact/contains title match
-        sortedNodes.firstOrNull { normalize(it.title) == pinTitleNorm || normalize(it.leaderName) == pinTitleNorm }
+        // 1. Exact / gym-suffix-normalized title match (preferring matching regionKey)
+        sortedNodes
+            .filter { titlesMatch(pinTitleNorm, normalize(it.title), normalize(it.leaderName)) }
+            .minWithOrNull(levelComparator)
             ?.let { return it }
 
-        // 2. Specialty type + tier match
+        // 2. Specialty type + tier match (preferring matching regionKey + closest levelCap)
         val pinTier = if (pin.category == TtrpgPinCategory.LEAGUE) LeagueTier.CHAMPION else LeagueTier.GYM
         if (pin.category == TtrpgPinCategory.LEAGUE) {
-            sortedNodes.firstOrNull { it.tier == LeagueTier.CHAMPION }?.let { return it }
+            sortedNodes
+                .filter { it.tier == LeagueTier.CHAMPION }
+                .minWithOrNull(levelComparator)
+                ?.let { return it }
         }
         val spec = pin.specialtyType
         if (spec != null) {
-            val sameType = sortedNodes.filter { it.tier == pinTier && it.specialtyType == spec }
-            if (sameType.isNotEmpty()) return sameType.first()
+            sortedNodes
+                .filter { it.tier == pinTier && it.specialtyType == spec }
+                .minWithOrNull(levelComparator)
+                ?.let { return it }
         }
 
         // 3. Deterministic ordinal slot fallback across all gyms in this world
@@ -79,33 +95,56 @@ object AtlasLeagueSyncEngine {
 
     /**
      * Finds the matching Atlas Gym/League pin for a Tools League node (reverse sync direction).
+     * Optional [nodes] lets reverse ordinal fallback index strictly among [LeagueTier.GYM] nodes.
      */
     fun findMatchingPinForNode(
         node: GymLeagueNodeModel,
-        worldPins: List<TtrpgPin>
+        worldPins: List<TtrpgPin>,
+        nodes: List<GymLeagueNodeModel> = emptyList()
     ): TtrpgPin? {
         val candidates = worldPins.filter {
             it.category == TtrpgPinCategory.GYM || it.category == TtrpgPinCategory.LEAGUE
         }
         if (candidates.isEmpty()) return null
 
+        val pinComparator = compareBy<TtrpgPin>(
+            { if (it.regionId == node.regionKey) 0 else 1 },
+            { kotlin.math.abs(it.recommendedLevel - node.levelCap) },
+            { it.id }
+        )
+
         val nodeTitleNorm = normalize(node.title)
         val leaderNorm = normalize(node.leaderName)
-        candidates.firstOrNull {
-            val t = normalize(it.title)
-            t == nodeTitleNorm || t == leaderNorm || t.contains(nodeTitleNorm)
-        }?.let { return it }
+        candidates
+            .filter { titlesMatch(normalize(it.title), nodeTitleNorm, leaderNorm) }
+            .minWithOrNull(pinComparator)
+            ?.let { return it }
 
         if (node.tier == LeagueTier.CHAMPION) {
-            candidates.firstOrNull { it.category == TtrpgPinCategory.LEAGUE }?.let { return it }
+            candidates
+                .filter { it.category == TtrpgPinCategory.LEAGUE }
+                .minWithOrNull(pinComparator)
+                ?.let { return it }
         }
         if (node.tier == LeagueTier.GYM) {
-            candidates.firstOrNull { it.category == TtrpgPinCategory.GYM && it.specialtyType == node.specialtyType }
+            candidates
+                .filter { it.category == TtrpgPinCategory.GYM && it.specialtyType == node.specialtyType }
+                .minWithOrNull(pinComparator)
                 ?.let { return it }
             val gyms = candidates
                 .filter { it.category == TtrpgPinCategory.GYM }
                 .sortedWith(compareBy({ it.recommendedLevel }, { it.id }))
-            if (node.orderIndex in gyms.indices) return gyms[node.orderIndex]
+            val gymNodes = if (nodes.isNotEmpty()) {
+                nodes.filter { it.tier == LeagueTier.GYM }.sortedBy { it.orderIndex }
+            } else {
+                emptyList()
+            }
+            val gymIdx = if (gymNodes.isNotEmpty()) {
+                gymNodes.indexOfFirst { it.id == node.id }
+            } else {
+                node.orderIndex
+            }
+            if (gymIdx in gyms.indices) return gyms[gymIdx]
         }
         return null
     }
@@ -133,7 +172,7 @@ object AtlasLeagueSyncEngine {
 
     fun withClearedMarker(note: String, cleared: Boolean): String {
         val stripped = note
-            .replace(Regex("""\s*\[CLEARED]\s*""", RegexOption.IGNORE_CASE), " ")
+            .replace(CLEARED_MARKER_REGEX, " ")
             .trim()
         return if (cleared) {
             if (stripped.isEmpty()) CLEARED_MARKER else "$stripped $CLEARED_MARKER"
@@ -142,6 +181,19 @@ object AtlasLeagueSyncEngine {
         }
     }
 
+    private fun titlesMatch(pinTitleNorm: String, nodeTitleNorm: String, leaderNorm: String): Boolean {
+        if (pinTitleNorm.isEmpty()) return false
+        if (pinTitleNorm == nodeTitleNorm) return true
+        if (leaderNorm.isNotEmpty() && pinTitleNorm == leaderNorm) return true
+        val pinCore = stripGymSuffix(pinTitleNorm)
+        val nodeCore = stripGymSuffix(nodeTitleNorm)
+        if (pinCore.isNotEmpty() && pinCore == nodeCore && pinCore !in GENERIC_TITLES) return true
+        return false
+    }
+
+    private fun stripGymSuffix(norm: String): String =
+        norm.removeSuffix(" gym").removeSuffix(" city").trim()
+
     private fun normalize(raw: String): String =
-        raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        raw.lowercase().replace(NON_ALNUM_REGEX, " ").trim()
 }

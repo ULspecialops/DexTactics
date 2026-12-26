@@ -22,13 +22,11 @@ sealed class AtlasPinClusterItem {
         val members: List<TtrpgPin>,
         val leadPin: TtrpgPin,
         override val screenX: Float,
-        override val screenY: Float
+        override val screenY: Float,
+        val centerTileX: Float = if (members.isEmpty()) 0f else members.sumOf { it.tileX }.toFloat() / members.size,
+        val centerTileY: Float = if (members.isEmpty()) 0f else members.sumOf { it.tileY }.toFloat() / members.size
     ) : AtlasPinClusterItem() {
         val count: Int get() = members.size
-        val centerTileX: Float
-            get() = members.sumOf { it.tileX }.toFloat() / members.size.coerceAtLeast(1)
-        val centerTileY: Float
-            get() = members.sumOf { it.tileY }.toFloat() / members.size.coerceAtLeast(1)
     }
 }
 
@@ -93,28 +91,87 @@ object AtlasPinClusterer {
                     )
                 )
             } else {
-                var sumX = 0f
-                var sumY = 0f
+                var sumTileX = 0f
+                var sumTileY = 0f
                 var lead = list[0]
                 for (m in list) {
-                    sumX += imgLeft + (m.tileX + 0.5f) * tileW
-                    sumY += imgTop + (m.tileY + 0.5f) * tileH
+                    sumTileX += m.tileX
+                    sumTileY += m.tileY
                     if (categoryPriority(m.category) > categoryPriority(lead.category)) {
                         lead = m
                     }
                 }
+                val avgTileX = sumTileX / list.size
+                val avgTileY = sumTileY / list.size
                 result.add(
                     AtlasPinClusterItem.Cluster(
                         id = "cluster_$key",
                         members = list,
                         leadPin = lead,
-                        screenX = sumX / list.size,
-                        screenY = sumY / list.size
+                        screenX = imgLeft + (avgTileX + 0.5f) * tileW,
+                        screenY = imgTop + (avgTileY + 0.5f) * tileH,
+                        centerTileX = avgTileX,
+                        centerTileY = avgTileY
                     )
                 )
             }
         }
         return result
+    }
+
+    /**
+     * World/tile-space clustering helper returning ONLY multi-pin [AtlasPinClusterItem.Cluster]
+     * buckets (size >= 2), avoiding discarded [AtlasPinClusterItem.Single] wrapper allocations
+     * when callers render unclustered pins independently.
+     */
+    fun clusterInTileSpace(
+        pins: List<TtrpgPin>,
+        cellTiles: Float,
+        selectedPinId: String? = null
+    ): List<AtlasPinClusterItem.Cluster> {
+        if (pins.size < 2 || cellTiles <= 0f) return emptyList()
+        val buckets = LinkedHashMap<Long, MutableList<TtrpgPin>>(pins.size)
+        for (i in pins.indices) {
+            val pin = pins[i]
+            if (pin.id == selectedPinId || pin.category == TtrpgPinCategory.LEAGUE) continue
+            val bx = floor((pin.tileX + 0.5f) / cellTiles).toInt()
+            val by = floor((pin.tileY + 0.5f) / cellTiles).toInt()
+            val key = (bx.toLong() shl 32) or (by.toLong() and 0xFFFFFFFFL)
+            val list = buckets[key]
+            if (list == null) {
+                buckets[key] = mutableListOf(pin)
+            } else {
+                list.add(pin)
+            }
+        }
+        val clusters = ArrayList<AtlasPinClusterItem.Cluster>()
+        buckets.forEach { (key, list) ->
+            if (list.size < 2) return@forEach
+            var sumTileX = 0f
+            var sumTileY = 0f
+            var lead = list[0]
+            for (m in list) {
+                sumTileX += m.tileX
+                sumTileY += m.tileY
+                if (categoryPriority(m.category) > categoryPriority(lead.category)) {
+                    lead = m
+                }
+            }
+            val avgTileX = sumTileX / list.size
+            val avgTileY = sumTileY / list.size
+            clusters.add(
+                AtlasPinClusterItem.Cluster(
+                    id = "cluster_$key",
+                    members = list,
+                    leadPin = lead,
+                    screenX = avgTileX + 0.5f,
+                    screenY = avgTileY + 0.5f,
+                    centerTileX = avgTileX,
+                    centerTileY = avgTileY
+                )
+            )
+        }
+        return clusters
     }
 
     private fun categoryPriority(cat: TtrpgPinCategory): Int = when (cat) {

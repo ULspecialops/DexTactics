@@ -46,7 +46,7 @@ class AtlasOverhaulTest {
             atlasX = 0.5f,
             atlasY = 0.5f,
             biomes = ByteArray(total) { TtrpgBiome.GRASSLAND.id },
-            elevations = ByteArray(total) { 120 },
+            elevations = ByteArray(total) { 52 },
             rivers = ByteArray(total),
             roads = ByteArray(total),
             fogOfWar = ByteArray(total) { 0 },

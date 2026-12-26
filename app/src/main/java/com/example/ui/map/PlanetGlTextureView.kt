@@ -107,6 +107,10 @@ class PlanetGlTextureView(
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         stopThread()
+        synchronized(bundleLock) {
+            pendingBundle = null
+            lastUploadedHash = ""
+        }
         return true
     }
 
@@ -114,6 +118,10 @@ class PlanetGlTextureView(
 
     override fun onDetachedFromWindow() {
         stopThread()
+        synchronized(bundleLock) {
+            pendingBundle = null
+            lastUploadedHash = ""
+        }
         super.onDetachedFromWindow()
     }
 
@@ -122,7 +130,7 @@ class PlanetGlTextureView(
         renderThread = null
         t.shutdown()
         try {
-            t.join(450L)
+            t.join(80L)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -191,7 +199,9 @@ class PlanetGlTextureView(
                 return
             }
             glProgram = prog
-            lastUploadedHash = ""
+            synchronized(bundleLock) {
+                lastUploadedHash = ""
+            }
             // Make sure initial pending bundle uploads immediately
             var infoReported = false
 
@@ -220,9 +230,9 @@ class PlanetGlTextureView(
                 val bundle = synchronized(bundleLock) {
                     val b = pendingBundle
                     if (b != null) pendingBundle = null
-                    b
+                    if (b != null && b.settingsHash != lastUploadedHash) b else null
                 }
-                if (bundle != null && bundle.settingsHash != synchronized(bundleLock) { lastUploadedHash }) {
+                if (bundle != null) {
                     prog.uploadBundle(bundle)
                     synchronized(bundleLock) { lastUploadedHash = bundle.settingsHash }
                     val rName = prog.glRendererName

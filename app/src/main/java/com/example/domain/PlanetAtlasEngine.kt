@@ -277,7 +277,9 @@ object PlanetAtlasEngine {
         world: TtrpgWorld,
         darkTheme: Boolean = false,
         layerMode: GlobeLayerMode = GlobeLayerMode.BIOMES,
-        settingsOverride: PlanetarySettings? = null
+        settingsOverride: PlanetarySettings? = null,
+        factionInfluenceByRegion: Map<String, Int>? = null,
+        clearedGymsByRegion: Map<String, Float>? = null
     ): PlanetTexture {
         val atlas = getOrBuildPlanetaryAtlas(world, settingsOverride)
         val w = TEX_W
@@ -300,6 +302,15 @@ object PlanetAtlasEngine {
 
         val atlasRegById = atlas.regions.associateBy { it.regionId }
         val sea = atlas.settings.seaLevel
+        val tec = if (layerMode == GlobeLayerMode.TECTONICS) TectonicPlanetEngine.getOrBuild(world.seed) else null
+        val worldRegionByOrder = world.regions.associateBy { it.orderIndex }
+        val worldRegionIdByNumeric: Map<Short, String> = atlas.regions.associate { pr ->
+            val mapped = worldRegionByOrder[pr.regionId - 1]
+                ?: if (world.regions.isNotEmpty()) {
+                    world.regions[((pr.regionId - 1).coerceAtLeast(0)) % world.regions.size]
+                } else null
+            pr.regionId to (mapped?.id.orEmpty())
+        }
 
         for (py in 0 until h) {
             val ay = if (atlas.height == h) py else ((py * atlas.height) / h).coerceIn(0, atlas.height - 1)
@@ -412,12 +423,12 @@ object PlanetAtlasEngine {
                             DsPixelPalettes.shade(base, 0.95f + (hillShade - 1f) * 0.3f)
                         }
                         GlobeLayerMode.TECTONICS -> {
-                            val tec = TectonicPlanetEngine.getOrBuild(world.seed)
-                            val tx = (px * tec.width / w).coerceIn(0, tec.width - 1)
-                            val ty = (py * tec.height / h).coerceIn(0, tec.height - 1)
-                            val tIdx = ty * tec.width + tx
-                            val plate = tec.plates.getOrElse(tec.plateIdGrid[tIdx].toInt() and 0xFF) { tec.plates.first() }
-                            val bKind = tec.boundaryAt(tx, ty)
+                            val t = tec ?: error("Tectonic field missing for TECTONICS layer")
+                            val tx = (px * t.width / w).coerceIn(0, t.width - 1)
+                            val ty = (py * t.height / h).coerceIn(0, t.height - 1)
+                            val tIdx = ty * t.width + tx
+                            val plate = t.plates.getOrElse(t.plateIdGrid[tIdx].toInt() and 0xFF) { t.plates.first() }
+                            val bKind = t.boundaryAt(tx, ty)
                             val base = when (bKind) {
                                 PlateBoundaryKind.CONVERGENT -> DsPixelPalettes.rgb(240, 86, 68)
                                 PlateBoundaryKind.DIVERGENT -> DsPixelPalettes.rgb(69, 214, 242)
@@ -441,15 +452,38 @@ object PlanetAtlasEngine {
                                 DsPixelPalettes.rgb(78, 154, 90),
                                 DsPixelPalettes.rgb(201, 152, 58)
                             )
-                            val base = pal[(rId.toInt() and 0x7FFF) % pal.size]
+                            val regKey = worldRegionIdByNumeric[rId]
+                            val realFac = if (regKey != null && factionInfluenceByRegion != null) {
+                                factionInfluenceByRegion[regKey]
+                            } else null
+                            val facIdx = if (realFac != null) {
+                                ((realFac % pal.size) + pal.size) % pal.size
+                            } else {
+                                (rId.toInt() and 0x7FFF) % pal.size
+                            }
+                            val base = pal[facIdx]
                             DsPixelPalettes.shade(base, 0.90f + (hillShade - 1f) * 0.35f)
                         }
                         GlobeLayerMode.CAMPAIGN_PROGRESS -> {
-                            val mod = (rId.toInt() and 0x7FFF) % 3
-                            val base = when (mod) {
-                                0 -> DsPixelPalettes.rgb(60, 184, 104)
-                                1 -> DsPixelPalettes.rgb(230, 185, 72)
-                                else -> DsPixelPalettes.rgb(69, 83, 110)
+                            val regKey = worldRegionIdByNumeric[rId]
+                            val realProgress = if (regKey != null && clearedGymsByRegion != null) {
+                                clearedGymsByRegion[regKey]
+                            } else null
+                            val base = if (realProgress != null) {
+                                val p = realProgress.coerceIn(0f, 1f)
+                                when {
+                                    p >= 0.99f -> DsPixelPalettes.rgb(60, 184, 104)
+                                    p >= 0.50f -> DsPixelPalettes.rgb(122, 204, 86)
+                                    p > 0.01f -> DsPixelPalettes.rgb(230, 185, 72)
+                                    else -> DsPixelPalettes.rgb(69, 83, 110)
+                                }
+                            } else {
+                                val mod = (rId.toInt() and 0x7FFF) % 3
+                                when (mod) {
+                                    0 -> DsPixelPalettes.rgb(60, 184, 104)
+                                    1 -> DsPixelPalettes.rgb(230, 185, 72)
+                                    else -> DsPixelPalettes.rgb(69, 83, 110)
+                                }
                             }
                             DsPixelPalettes.shade(base, 0.90f + (hillShade - 1f) * 0.3f)
                         }
@@ -478,7 +512,7 @@ object PlanetAtlasEngine {
         // Map real generated TtrpgRegions onto the connected planetary regions so tapping opens real tile maps!
         val placements = ArrayList<PlanetRegionPlacement>(atlas.regions.size)
         val pinsByRegion = world.pins.groupBy { it.regionId }
-        val sortedPlanetRegions = atlas.regions.sortedByDescending { it.areaWeight }
+        val orderedPlanetRegions = atlas.regions.sortedBy { it.regionId }
 
         fun stampLight(cx: Int, cy: Int, peak: Int) {
             val wx = ((cx % w) + w) % w
@@ -500,8 +534,11 @@ object PlanetAtlasEngine {
             }
         }
 
-        sortedPlanetRegions.forEachIndexed { idx, pr ->
-            val mappedWorldRegion = world.regions.getOrNull(idx % world.regions.size.coerceAtLeast(1))
+        orderedPlanetRegions.forEach { pr ->
+            val mappedWorldRegion = worldRegionByOrder[pr.regionId - 1]
+                ?: if (world.regions.isNotEmpty()) {
+                    world.regions[((pr.regionId - 1).coerceAtLeast(0)) % world.regions.size]
+                } else null
             val targetId = mappedWorldRegion?.id ?: world.regions.firstOrNull()?.id.orEmpty()
             val displayName = mappedWorldRegion?.name ?: pr.name
             val tint = if (darkTheme) pr.darkTintArgb else pr.lightTintArgb

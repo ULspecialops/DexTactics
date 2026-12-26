@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,7 +79,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -95,6 +96,7 @@ import com.example.domain.WorldSimulationEngine
 import com.example.ui.components.TacticalPanelCard
 import com.example.ui.map.RegionBitmapRenderer
 import com.example.ui.theme.DarkInk
+import com.example.ui.theme.IbmPlexMonoFontFamily
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.ScannerCyan
 import com.example.ui.theme.SensorCrimson
@@ -105,6 +107,8 @@ import com.example.ui.theme.TacticalBorder
 import com.example.ui.theme.TacticalEmerald
 import com.example.ui.theme.TacticalPanel
 import com.example.ui.theme.TacticalSurface
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -121,6 +125,8 @@ internal fun WorldLibraryView(
     onExportWorld: (TtrpgWorld) -> Unit,
     onDeleteWorld: (String) -> Unit
 ) {
+    var pendingDeleteWorld by remember { mutableStateOf<TtrpgWorld?>(null) }
+
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -133,6 +139,7 @@ internal fun WorldLibraryView(
             }
             OutlinedButton(
                 onClick = onImportClick,
+                shape = RoundedCornerShape(3.dp),
                 modifier = Modifier.height(48.dp).testTag("atlas_import_btn")
             ) {
                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -190,23 +197,31 @@ internal fun WorldLibraryView(
                                             "${world.regions.size} Regions · ${world.pins.size} Pins · Seed ${world.seed}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SlateMuted,
-                                            fontFamily = FontFamily.Monospace
+                                            fontFamily = IbmPlexMonoFontFamily
                                         )
                                     }
                                 }
-                                IconButton(onClick = { onExportWorld(world) }) {
+                                IconButton(
+                                    onClick = { onExportWorld(world) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(Icons.Rounded.Upload, contentDescription = "Export atlas JSON", tint = ScannerCyan)
                                 }
-                                IconButton(onClick = { onDeleteWorld(world.id) }) {
+                                IconButton(
+                                    onClick = { pendingDeleteWorld = world },
+                                    modifier = Modifier.size(48.dp).testTag("atlas_delete_world_btn_${world.id}")
+                                ) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Delete world", tint = SensorCrimson)
                                 }
                             }
                             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 world.regions.forEach { r ->
-                                    Box(
-                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(TacticalPanel).padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("${r.name} · ${r.exploredPercent()}%", style = MaterialTheme.typography.labelSmall, color = SlateLight)
+                                    key(r.id) {
+                                        Box(
+                                            modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(TacticalPanel).padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("${r.name} · ${r.exploredPercent()}%", style = MaterialTheme.typography.labelSmall, color = SlateLight)
+                                        }
                                     }
                                 }
                             }
@@ -215,6 +230,58 @@ internal fun WorldLibraryView(
                 }
             }
         }
+    }
+
+    pendingDeleteWorld?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteWorld = null },
+            modifier = Modifier.border(1.dp, TacticalBorder, RoundedCornerShape(4.dp)),
+            containerColor = TacticalSurface,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(4.dp),
+            titleContentColor = IceWhite,
+            textContentColor = SlateLight,
+            title = {
+                Text(
+                    "Delete World?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = IceWhite
+                )
+            },
+            text = {
+                Text(
+                    "Permanently delete \"${target.name}\" (${target.regions.size} regions, ${target.pins.size} pins)? This cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateLight
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteWorld = null
+                        onDeleteWorld(target.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SensorCrimson,
+                        contentColor = DarkInk
+                    ),
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = Modifier.height(48.dp).testTag("atlas_delete_world_confirm_btn")
+                ) {
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { pendingDeleteWorld = null },
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Cancel", color = IceWhite)
+                }
+            }
+        )
     }
 }
 
@@ -254,19 +321,24 @@ internal fun WorldAtlasOverview(
     var previews by remember(world.id, darkTheme) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     LaunchedEffect(world.id, darkTheme, overviewMode) {
         if (overviewMode == AtlasOverviewMode.FLAT) {
-            previews = buildMap {
-                world.regions.forEach { r ->
-                    put(r.id, RegionBitmapRenderer.renderPreviewCached(r, darkTheme))
+            previews = withContext(Dispatchers.Default) {
+                buildMap(world.regions.size) {
+                    world.regions.forEach { r ->
+                        put(r.id, RegionBitmapRenderer.renderPreviewCached(r, darkTheme))
+                    }
                 }
             }
         }
     }
 
-    val firstWeather = remember(world.regions, clock.hour, clock.dayCount, clock.lockedWeather) {
-        world.regions.firstOrNull()?.let {
-            WorldSimulationEngine.weatherForRegion(it, clock.hour, clock.dayCount, clock.lockedWeather)
-        } ?: RegionWeather.CLEAR
+    val weatherByRegion = remember(world.regions, clock.hour, clock.dayCount, clock.lockedWeather) {
+        buildMap(world.regions.size) {
+            world.regions.forEach { r ->
+                put(r.id, WorldSimulationEngine.weatherForRegion(r, clock.hour, clock.dayCount, clock.lockedWeather))
+            }
+        }
     }
+    val firstWeather = world.regions.firstOrNull()?.let { weatherByRegion[it.id] } ?: RegionWeather.CLEAR
 
     val pinCountsByRegion = remember(world.pins, gmView) {
         val map = HashMap<String, Int>(world.regions.size)
@@ -418,68 +490,70 @@ internal fun WorldAtlasOverview(
                         if (darkTheme) Color(0xEE111827) else Color(0xF6FFFFFF)
                     }
                     world.regions.forEach { region ->
-                        val pinCount = pinCountsByRegion[region.id] ?: 0
-                        val secretCount = secretCountsByRegion[region.id] ?: 0
-                        val regionWeather = WorldSimulationEngine.weatherForRegion(region, clock.hour, clock.dayCount, clock.lockedWeather)
-                        val center = resolvedCenters[region.id] ?: Offset(region.atlasX * wPx, region.atlasY * hPx)
-                        val previewBmp = previews[region.id]
+                        key(region.id) {
+                            val pinCount = pinCountsByRegion[region.id] ?: 0
+                            val secretCount = secretCountsByRegion[region.id] ?: 0
+                            val regionWeather = weatherByRegion[region.id] ?: RegionWeather.CLEAR
+                            val center = resolvedCenters[region.id] ?: Offset(region.atlasX * wPx, region.atlasY * hPx)
+                            val previewBmp = previews[region.id]
 
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .offset {
-                                    IntOffset(
-                                        (center.x - cardWpx * 0.5f).roundToInt(),
-                                        (center.y - cardHpx * 0.5f).roundToInt()
-                                    )
-                                }
-                                .width(cardWdp)
-                                .clickable { onOpenRegion(region.id) }
-                                .testTag("atlas_region_node_${region.orderIndex}")
-                        ) {
-                            if (previewBmp != null) {
-                                Image(
-                                    bitmap = previewBmp,
-                                    contentDescription = "${region.name} island preview",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxWidth().height(previewHdp)
-                                )
-                            } else {
-                                Spacer(Modifier.height(previewHdp))
-                            }
-                            Surface(
-                                color = nodeCardBg,
-                                shadowElevation = 2.dp,
-                                shape = RoundedCornerShape(3.dp),
-                                modifier = Modifier.fillMaxWidth().border(1.dp, TacticalBorder, RoundedCornerShape(3.dp))
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(region.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        Box(
-                                            modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(TacticalEmerald.copy(alpha = 0.16f)).padding(horizontal = 4.dp, vertical = 1.dp)
-                                        ) {
-                                            Text("${region.exploredPercent()}%", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = TacticalEmerald, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "Lv ${region.minLevel}–${region.maxLevel}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ScannerCyan,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 10.sp
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            (center.x - cardWpx * 0.5f).roundToInt(),
+                                            (center.y - cardHpx * 0.5f).roundToInt()
                                         )
-                                        Text(regionWeather.shortCode, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = TacticalAmber, fontWeight = FontWeight.Bold)
                                     }
-                                    Text(
-                                        "$pinCount POIs · ${region.routeLabels.size} Rts${if (gmView && secretCount > 0) " · $secretCount ★" else ""}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SlateMuted,
-                                        fontSize = 10.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    .width(cardWdp)
+                                    .clickable { onOpenRegion(region.id) }
+                                    .testTag("atlas_region_node_${region.orderIndex}")
+                            ) {
+                                if (previewBmp != null) {
+                                    Image(
+                                        bitmap = previewBmp,
+                                        contentDescription = "${region.name} island preview",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxWidth().height(previewHdp)
                                     )
+                                } else {
+                                    Spacer(Modifier.height(previewHdp))
+                                }
+                                Surface(
+                                    color = nodeCardBg,
+                                    shadowElevation = 2.dp,
+                                    shape = RoundedCornerShape(3.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, TacticalBorder, RoundedCornerShape(3.dp))
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text(region.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Box(
+                                                modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(TacticalEmerald.copy(alpha = 0.16f)).padding(horizontal = 4.dp, vertical = 1.dp)
+                                            ) {
+                                                Text("${region.exploredPercent()}%", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = TacticalEmerald, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "Lv ${region.minLevel}–${region.maxLevel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ScannerCyan,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 10.sp
+                                            )
+                                            Text(regionWeather.shortCode, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = TacticalAmber, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(
+                                            "$pinCount POIs · ${region.routeLabels.size} Rts${if (gmView && secretCount > 0) " · $secretCount ★" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SlateMuted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -492,11 +566,11 @@ internal fun WorldAtlasOverview(
                     ) {
                         Surface(
                             color = TacticalSurface.copy(alpha = 0.92f),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(3.dp),
                             modifier = Modifier
                                 .height(48.dp)
-                                .border(1.dp, ScannerCyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, ScannerCyan.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                                .clip(RoundedCornerShape(3.dp))
                                 .clickable { onUpdateOverviewMode(AtlasOverviewMode.GLOBE) }
                                 .testTag("atlas_flat_to_globe_chip")
                         ) {
@@ -522,10 +596,16 @@ internal fun WorldAtlasOverview(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     world.regions.forEach { region ->
-                        OutlinedButton(onClick = { onOpenRegion(region.id) }, modifier = Modifier.height(48.dp)) {
-                            Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${region.name} (${region.exploredPercent()}%)", maxLines = 1)
+                        key(region.id) {
+                            OutlinedButton(
+                                onClick = { onOpenRegion(region.id) },
+                                shape = RoundedCornerShape(3.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("${region.name} (${region.exploredPercent()}%)", maxLines = 1)
+                            }
                         }
                     }
                 }

@@ -1,6 +1,5 @@
 package com.example.domain
 
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -14,7 +13,7 @@ enum class WorldEventKind(
     val colorArgb: Long,
     val effectSummary: String
 ) {
-    FESTIVAL("Seasonal Festival", "FST", 0xFFF59E0B, "20% Mart discount · Bonus town quest"),
+    FESTIVAL("Seasonal Festival", "FST", 0xFFF59E0B, "25% Mart discount · Bonus town quest"),
     STORM_SURGE("Storm Surge", "STM", 0xFF38BDF8, "Electric/Water spawns ×2 · Rare storm sightings"),
     COMET_SHOWER("Starfall Night", "STR", 0xFFA78BFA, "Psychic/Fairy peak · Boosted shiny spark"),
     RARE_SWARM("Rare Herd Swarm", "SWM", 0xFF10B981, "Migrating herd active along route corridor"),
@@ -79,7 +78,7 @@ object WorldEventsAndBordersEngine {
             it.category == TtrpgPinCategory.CITY || it.category == TtrpgPinCategory.TOWN || it.category == TtrpgPinCategory.PORT
         }
         val dayKey = dayCount / 2
-        val hash = abs((worldSeed xor region.seed xor (dayKey.toLong() * 2654435761L)).toInt())
+        val hash = (worldSeed xor region.seed xor (dayKey.toLong() * 2654435761L)).toInt() and 0x7FFFFFFF
         val remain = ((48 - ((dayCount % 2) * 24 + clockHour)) % 48).coerceIn(1, 48)
 
         // 1. Seasonal festival or swarm or starfall based on cycle
@@ -107,7 +106,7 @@ object WorldEventsAndBordersEngine {
                         id = "evt_fest_${region.id}_$dayKey",
                         kind = WorldEventKind.FESTIVAL,
                         title = "${hostTown.title}: $fName",
-                        summary = "Lantern stalls open — 20% off Mart supplies and extra town rumors.",
+                        summary = "Lantern stalls open — 25% Mart discount and extra town rumors.",
                         regionId = region.id,
                         tileX = hostTown.tileX,
                         tileY = hostTown.tileY,
@@ -211,7 +210,8 @@ object WorldEventsAndBordersEngine {
         region: TtrpgRegion,
         pins: List<TtrpgPin>,
         factions: List<FactionStateModel>,
-        dayCount: Int
+        dayCount: Int,
+        activeEvents: List<ActiveWorldEvent> = emptyList()
     ): FactionBorderMap {
         val w = region.width
         val h = region.height
@@ -220,21 +220,30 @@ object WorldEventsAndBordersEngine {
         }
         if (hubs.size < 2) return FactionBorderMap(emptyList(), FloatArray(0), LongArray(0))
 
-        val palette = longArrayOf(0xFF38BDF8L, 0xFFF59E0BL, 0xFF10B981L, 0xFFEF4444L)
+        val palette = WorldFrontsAndFactionsEngine.FACTION_PALETTE
         val count = hubs.size.coerceAtMost(4)
         val driftPhase = (dayCount % 28) / 28f * 6.28318f
         val anchors = (0 until count).map { i ->
             val hPin = hubs[i]
             val fac = factions.getOrNull(i)
-            val dx = kotlin.math.cos((driftPhase + i * 1.7f).toDouble()).toFloat() * 1.8f
-            val dy = kotlin.math.sin((driftPhase + i * 1.3f).toDouble()).toFloat() * 1.8f
             FactionAnchor(
                 factionId = fac?.id ?: "local_$i",
                 name = fac?.name ?: hPin.title,
-                colorArgb = palette[i % palette.size],
-                centerX = (hPin.tileX + dx).coerceIn(2f, (w - 3).coerceAtLeast(2).toFloat()),
-                centerY = (hPin.tileY + dy).coerceIn(2f, (h - 3).coerceAtLeast(2).toFloat())
+                colorArgb = fac?.colorArgb ?: palette[i % palette.size],
+                centerX = (hPin.tileX + 0.5f).coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat()),
+                centerY = (hPin.tileY + 0.5f).coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
             )
+        }
+        val anchorBiasSq = FloatArray(count) { i ->
+            val fac = factions.getOrNull(i)
+            val baseStrength = ((fac?.strength ?: 50) - 50) * 0.45f
+            val hasBorderEvent = activeEvents.any { ev ->
+                ev.kind == WorldEventKind.FACTION_MARCH &&
+                    hypot((ev.tileX - anchors[i].centerX).toDouble(), (ev.tileY - anchors[i].centerY).toDouble()) <= 6.0
+            }
+            val eventPush = if (hasBorderEvent) 24f else 0f
+            val tide = kotlin.math.sin((driftPhase + i * 1.6f).toDouble()).toFloat() * 8f
+            baseStrength + eventPush + tide
         }
 
         // Coarse cell sampling (stride 2 on large maps for blazing speed!)
@@ -254,7 +263,7 @@ object WorldEventsAndBordersEngine {
                     val a = anchors[ai]
                     val dx = tx - a.centerX
                     val dy = ty - a.centerY
-                    val d2 = dx * dx + dy * dy
+                    val d2 = dx * dx + dy * dy - anchorBiasSq[ai]
                     if (d2 < bestD) {
                         bestD = d2
                         best = ai

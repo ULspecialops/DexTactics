@@ -66,14 +66,27 @@ fun AtlasDistrictOverlays(
 ) {
     activeDungeon?.let { dungeon ->
         val progKey = "${region.id}:${dungeon.pinId}"
-        val savedProg = dungeonProgressList.firstOrNull { it.id == progKey }
+        val savedProg = remember(dungeonProgressList, progKey) {
+            dungeonProgressList.firstOrNull { it.id == progKey }
+        }
+        val markBossDefeated: () -> Unit = {
+            val base = savedProg ?: DungeonProgressModel(
+                id = progKey,
+                regionId = region.id,
+                pinId = dungeon.pinId,
+                floorIndex = dungeon.floors.lastIndex
+            )
+            onSaveDungeonProgress(base.copy(bossDefeated = true, updatedAt = System.currentTimeMillis()))
+        }
         DungeonExplorerDialog(
             dungeon = dungeon,
             gmView = gmView,
             initialProgress = savedProg,
             regionId = region.id,
             onSaveProgress = onSaveDungeonProgress,
+            onBossDefeated = markBossDefeated,
             onChallengeBoss = { title, roster ->
+                markBossDefeated()
                 onDismissDungeon()
                 onChallengeDungeonBoss(title, roster, effectiveWeather)
             },

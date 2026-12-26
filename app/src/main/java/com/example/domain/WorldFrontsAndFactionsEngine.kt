@@ -1,6 +1,7 @@
 package com.example.domain
 
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -95,16 +96,27 @@ object WorldFrontsAndFactionsEngine {
         if (placements.size < 2) return emptyList()
         val ships = mutableListOf<TradeShipMarker>()
         val pairCount = (placements.size).coerceAtMost(6)
+        val piF = Math.PI.toFloat()
+        val degToRad = piF / 180f
+        val radToDeg = 180.0 / Math.PI
         for (i in 0 until pairCount) {
             val a = placements[i].coord
             val b = placements[(i + 1) % placements.size].coord
+            val dLon = shortestLonDelta(a.lonDeg, b.lonDeg)
+            val dLat = b.latDeg - a.latDeg
             val t = ((timeSec * 0.035f + i * 0.27f) % 1f).let { if (it < 0f) it + 1f else it }
-            val pingPong = if (t < 0.5f) t * 2f else (1f - t) * 2f
-            val lon = a.lonDeg + shortestLonDelta(a.lonDeg, b.lonDeg) * pingPong
+            val forward = t < 0.5f
+            val pingPong = if (forward) t * 2f else (1f - t) * 2f
+            val lon = a.lonDeg + dLon * pingPong
             val wrappedLon = ((((lon + 180f) % 360f) + 360f) % 360f) - 180f
-            val lat = a.latDeg + (b.latDeg - a.latDeg) * pingPong + sin(pingPong * 3.14159f) * 3.5f
-            val heading = if (t < 0.5f) 90f else -90f
-            ships.add(TradeShipMarker("ship_$i", wrappedLon, lat.coerceIn(-78f, 78f), heading))
+            val lat = (a.latDeg + dLat * pingPong + sin(pingPong * piF) * 3.5f).coerceIn(-78f, 78f)
+            val dirSign = if (forward) 1f else -1f
+            val cosLat = cos(lat * degToRad).coerceAtLeast(0.15f)
+            val tanEast = dLon * cosLat * dirSign
+            val tanNorth = (dLat + cos(pingPong * piF) * piF * 3.5f) * dirSign
+            // Compass bearing: 0° = N, 90° = E, -90° = W (matches prior convention)
+            val heading = (atan2(tanEast.toDouble(), tanNorth.toDouble()) * radToDeg).toFloat()
+            ships.add(TradeShipMarker("ship_$i", wrappedLon, lat, heading))
         }
         return ships
     }
@@ -118,19 +130,22 @@ object WorldFrontsAndFactionsEngine {
 
     /** Returns weather override if any active front blankets the given lat/lon coordinate. */
     fun weatherAt(lonDeg: Float, latDeg: Float, fronts: List<WeatherFront>): WeatherFront? {
+        val cosLat = cos(latDeg * (Math.PI.toFloat() / 180f)).coerceAtLeast(0.15f)
         return fronts.firstOrNull { f ->
-            val dx = abs(shortestLonDelta(lonDeg, f.lonDeg))
+            val dx = abs(shortestLonDelta(lonDeg, f.lonDeg)) * cosLat
             val dy = abs(latDeg - f.latDeg)
             hypot(dx, dy) <= f.radiusDeg
         }
     }
 
-    private val FACTION_ARCHETYPES = listOf(
+    internal val FACTION_ARCHETYPES = listOf(
         Triple("Route Patrol", "Roads & town safety", 0xFF3D7AB8L),
         Triple("Woods Keepers", "Forest trails & parks", 0xFF4E9A5AL),
         Triple("Stone Miners", "Quarries & old tunnels", 0xFFC84B4BL),
         Triple("Harbor Club", "Ferries & coastal trade", 0xFFC9983AL)
     )
+
+    internal val FACTION_PALETTE: LongArray = LongArray(FACTION_ARCHETYPES.size) { FACTION_ARCHETYPES[it].third }
 
     /** Generates 4 deterministic campaign factions anchored across the world. */
     fun generateDefaultFactions(worldId: String, worldSeed: Long, regions: List<TtrpgRegion>): List<FactionStateModel> {

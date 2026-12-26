@@ -8,6 +8,7 @@ import kotlin.math.acos
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -227,36 +228,47 @@ object PlanetBlobCodec {
     /** RLE codec for ShortArray: [width(4), height(4), runCount(4), (value(2), count(2))*]. */
     fun encodeRegionMapRle(data: ShortArray): ByteArray {
         if (data.isEmpty()) return ByteArray(0)
-        // Worst-case runs <= data.size; grow via dynamic ByteArray output
-        val values = ShortArray(data.size)
-        val counts = IntArray(data.size)
+        var out = ByteArray(maxOf(16, minOf(data.size + 8, 256)))
+        var pos = 8 // reserve [total(4), runs(4)]
         var runs = 0
         var cur = data[0]
         var len = 1
+
+        fun emit(value: Short, count: Int) {
+            if (pos + 4 > out.size) {
+                val nextSize = maxOf(out.size * 2, pos + 4)
+                out = out.copyOf(nextSize)
+            }
+            val v = value.toInt()
+            out[pos++] = (v and 0xFF).toByte()
+            out[pos++] = ((v ushr 8) and 0xFF).toByte()
+            out[pos++] = (count and 0xFF).toByte()
+            out[pos++] = ((count ushr 8) and 0xFF).toByte()
+            runs++
+        }
+
         for (i in 1 until data.size) {
             val v = data[i]
             if (v == cur && len < 65535) {
                 len++
             } else {
-                values[runs] = cur
-                counts[runs] = len
-                runs++
+                emit(cur, len)
                 cur = v
                 len = 1
             }
         }
-        values[runs] = cur
-        counts[runs] = len
-        runs++
+        emit(cur, len)
 
-        val buf = ByteBuffer.allocate(8 + runs * 4).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(data.size)
-        buf.putInt(runs)
-        for (r in 0 until runs) {
-            buf.putShort(values[r])
-            buf.putShort(counts[r].toShort())
-        }
-        return buf.array()
+        val total = data.size
+        out[0] = (total and 0xFF).toByte()
+        out[1] = ((total ushr 8) and 0xFF).toByte()
+        out[2] = ((total ushr 16) and 0xFF).toByte()
+        out[3] = ((total ushr 24) and 0xFF).toByte()
+        out[4] = (runs and 0xFF).toByte()
+        out[5] = ((runs ushr 8) and 0xFF).toByte()
+        out[6] = ((runs ushr 16) and 0xFF).toByte()
+        out[7] = ((runs ushr 24) and 0xFF).toByte()
+        return out.copyOf(pos)
     }
 
     fun decodeRegionMapRle(blob: ByteArray): ShortArray {
@@ -433,7 +445,7 @@ object PlanetaryWorldEngine {
         val px = sx * freq + 16f
         val py = sy * freq + 16f
         val pz = sz * freq + 16f
-        val ix = px.toInt(); val iy = py.toInt(); val iz = pz.toInt()
+        val ix = floor(px).toInt(); val iy = floor(py).toInt(); val iz = floor(pz).toInt()
         val fx = px - ix; val fy = py - iy; val fz = pz - iz
         val ux = fx * fx * (3f - 2f * fx)
         val uy = fy * fy * (3f - 2f * fy)
@@ -518,22 +530,27 @@ object PlanetaryWorldEngine {
             val westToEast = absLat >= 28f
             var humidity = 0.72f
             val rowOff = y * w
-            for (step in 0 until w) {
-                val x = if (westToEast) step else (w - 1 - step)
-                val idx = rowOff + x
-                val e = elev[idx]
-                val lapse = ((e - sea).coerceAtLeast(0f)) * 0.85f
-                val t = (baseTemp - lapse).coerceIn(0f, 1f)
-                temp[idx] = t
-                if (e <= sea) {
-                    humidity = (humidity + 0.14f).coerceAtMost(1f)
-                } else if (e > sea + 0.24f) {
-                    humidity = (humidity - 0.22f).coerceAtLeast(0.12f)
-                } else {
-                    humidity = (humidity - 0.025f).coerceAtLeast(0.18f)
+            // Two passes wrap humidity cleanly across the ±180° antimeridian seam
+            for (pass in 0 until 2) {
+                for (step in 0 until w) {
+                    val x = if (westToEast) step else (w - 1 - step)
+                    val idx = rowOff + x
+                    val e = elev[idx]
+                    if (e <= sea) {
+                        humidity = (humidity + 0.14f).coerceAtMost(1f)
+                    } else if (e > sea + 0.24f) {
+                        humidity = (humidity - 0.22f).coerceAtLeast(0.12f)
+                    } else {
+                        humidity = (humidity - 0.025f).coerceAtLeast(0.18f)
+                    }
+                    if (pass == 1) {
+                        val lapse = ((e - sea).coerceAtLeast(0f)) * 0.85f
+                        val t = (baseTemp - lapse).coerceIn(0f, 1f)
+                        temp[idx] = t
+                        moist[idx] = humidity
+                        biomes[idx] = classifyBiome(e, sea, t, humidity, absLat, settings.polarIceWorld).id
+                    }
                 }
-                moist[idx] = humidity
-                biomes[idx] = classifyBiome(e, sea, t, humidity, absLat, settings.polarIceWorld).id
             }
         }
 
@@ -802,60 +819,160 @@ object PlanetaryWorldEngine {
         k: Int,
         seed: Long
     ): List<MutableList<Int>> {
-        val inComp = HashSet<Int>(cells)
-        // Deterministic farthest-point seed picking inside the continent
-        val seeds = ArrayList<Int>(k)
-        val sorted = cells.sorted()
-        val firstIdx = (((seed xor 0xABCDEF1L) and 0x7FFFFFFFL) % sorted.size.toLong()).toInt()
-        seeds.add(sorted[firstIdx])
-        while (seeds.size < k) {
-            var bestCell = sorted.first()
-            var bestDist = -1.0
-            val stepSize = maxOf(1, sorted.size / 120)
-            for (ci in sorted.indices step stepSize) {
-                val c = sorted[ci]
-                val cc = PlanetCoord(cellLatDeg(c / w, h), cellLonDeg(c % w, w))
-                val minD = seeds.minOf { s -> greatCircleKm(cc, PlanetCoord(cellLatDeg(s / w, h), cellLonDeg(s % w, w))) }
-                if (minD > bestDist) { bestDist = minD; bestCell = c }
-            }
-            if (bestCell in seeds) break
-            seeds.add(bestCell)
+        val total = w * h
+        val inComp = BooleanArray(total)
+        for (i in cells.indices) inComp[cells[i]] = true
+
+        // Precompute row/col trig tables for fast 3D unit-vector dot products (zero trig in inner loops)
+        val rowCos = FloatArray(h)
+        val rowSin = FloatArray(h)
+        for (y in 0 until h) {
+            val latRad = cellLatDeg(y, h) * PI / 180.0
+            rowCos[y] = cos(latRad).toFloat()
+            rowSin[y] = sin(latRad).toFloat()
+        }
+        val colSin = FloatArray(w)
+        val colCos = FloatArray(w)
+        for (x in 0 until w) {
+            val lonRad = cellLonDeg(x, w) * PI / 180.0
+            colSin[x] = sin(lonRad).toFloat()
+            colCos[x] = cos(lonRad).toFloat()
         }
 
-        // Multi-source Dijkstra with high cost across mountain ridges & arid belts so borders follow geography!
-        val owner = HashMap<Int, Int>(cells.size)
-        val dist = HashMap<Int, Float>(cells.size)
-        val pq = java.util.PriorityQueue<Pair<Int, Float>>(11, compareBy { it.second })
-        seeds.forEachIndexed { idx, s ->
-            owner[s] = idx
-            dist[s] = 0f
-            pq.add(s to 0f)
-        }
-        while (pq.isNotEmpty()) {
-            val (cur, d) = pq.poll() ?: break
-            if (d > (dist[cur] ?: Float.MAX_VALUE)) continue
-            val o = owner[cur] ?: 0
-            val cx = cur % w; val cy = cur / w
-            val nbs = intArrayOf(
-                cy * w + ((cx + 1) % w),
-                cy * w + ((cx - 1 + w) % w),
-                if (cy > 0) (cy - 1) * w + cx else -1,
-                if (cy + 1 < h) (cy + 1) * w + cx else -1
-            )
-            for (nb in nbs) {
-                if (nb < 0 || nb !in inComp) continue
-                val stepCost = 1f + elev[nb] * 2.2f + (if (moist[nb] < 0.3f) 1.4f else 0f)
-                val nd = d + stepCost
-                if (nd < (dist[nb] ?: Float.MAX_VALUE)) {
-                    dist[nb] = nd
-                    owner[nb] = o
-                    pq.add(nb to nd)
+        // Deterministic farthest-point seed picking inside the continent via minimum unit-vector dot product
+        val sorted = cells.toIntArray()
+        sorted.sort()
+        val seedCells = IntArray(k)
+        val seedX = FloatArray(k)
+        val seedY = FloatArray(k)
+        val seedZ = FloatArray(k)
+        val firstIdx = (((seed xor 0xABCDEF1L) and 0x7FFFFFFFL) % sorted.size.toLong()).toInt()
+        val firstCell = sorted[firstIdx]
+        val fx0 = firstCell % w; val fy0 = firstCell / w
+        seedCells[0] = firstCell
+        seedX[0] = rowCos[fy0] * colSin[fx0]
+        seedY[0] = rowSin[fy0]
+        seedZ[0] = rowCos[fy0] * colCos[fx0]
+        var seedCount = 1
+
+        val stepSize = maxOf(1, sorted.size / 120)
+        while (seedCount < k) {
+            var bestCell = sorted[0]
+            var bestMaxDot = Float.MAX_VALUE // smallest maxDot = largest minimum great-circle distance
+            var ci = 0
+            while (ci < sorted.size) {
+                val c = sorted[ci]
+                val cx = c % w; val cy = c / w
+                val vx = rowCos[cy] * colSin[cx]
+                val vy = rowSin[cy]
+                val vz = rowCos[cy] * colCos[cx]
+                var maxDot = -2f
+                for (si in 0 until seedCount) {
+                    val dot = vx * seedX[si] + vy * seedY[si] + vz * seedZ[si]
+                    if (dot > maxDot) maxDot = dot
+                }
+                if (maxDot < bestMaxDot) {
+                    bestMaxDot = maxDot
+                    bestCell = c
+                }
+                ci += stepSize
+            }
+            var duplicate = false
+            for (si in 0 until seedCount) {
+                if (seedCells[si] == bestCell) {
+                    duplicate = true
+                    break
                 }
             }
+            if (duplicate) break
+            val bx = bestCell % w; val by = bestCell / w
+            seedCells[seedCount] = bestCell
+            seedX[seedCount] = rowCos[by] * colSin[bx]
+            seedY[seedCount] = rowSin[by]
+            seedZ[seedCount] = rowCos[by] * colCos[bx]
+            seedCount++
         }
-        val buckets = Array(seeds.size) { ArrayList<Int>() }
-        for (c in cells) {
-            buckets[(owner[c] ?: 0).coerceIn(0, seeds.lastIndex)].add(c)
+
+        // Multi-source Dijkstra with flat primitive arrays and primitive binary min-heap
+        val owner = IntArray(total) { -1 }
+        val dist = FloatArray(total) { Float.MAX_VALUE }
+        var heapCap = maxOf(64, cells.size)
+        var heapCell = IntArray(heapCap)
+        var heapDist = FloatArray(heapCap)
+        var heapSize = 0
+
+        fun heapPush(cell: Int, d: Float) {
+            if (heapSize >= heapCap) {
+                heapCap *= 2
+                heapCell = heapCell.copyOf(heapCap)
+                heapDist = heapDist.copyOf(heapCap)
+            }
+            var idx = heapSize++
+            while (idx > 0) {
+                val parent = (idx - 1) ushr 1
+                if (heapDist[parent] <= d) break
+                heapCell[idx] = heapCell[parent]
+                heapDist[idx] = heapDist[parent]
+                idx = parent
+            }
+            heapCell[idx] = cell
+            heapDist[idx] = d
+        }
+
+        for (si in 0 until seedCount) {
+            val s = seedCells[si]
+            owner[s] = si
+            dist[s] = 0f
+            heapPush(s, 0f)
+        }
+
+        fun relax(nb: Int, d: Float, o: Int) {
+            if (nb < 0 || !inComp[nb]) return
+            val stepCost = 1f + elev[nb] * 2.2f + (if (moist[nb] < 0.3f) 1.4f else 0f)
+            val nd = d + stepCost
+            if (nd < dist[nb]) {
+                dist[nb] = nd
+                owner[nb] = o
+                heapPush(nb, nd)
+            }
+        }
+
+        while (heapSize > 0) {
+            val cur = heapCell[0]
+            val d = heapDist[0]
+            val lastIdx = --heapSize
+            if (lastIdx > 0) {
+                val lc = heapCell[lastIdx]
+                val ld = heapDist[lastIdx]
+                var i = 0
+                while (true) {
+                    val left = (i shl 1) + 1
+                    if (left >= lastIdx) break
+                    val right = left + 1
+                    val child = if (right < lastIdx && heapDist[right] < heapDist[left]) right else left
+                    if (ld <= heapDist[child]) break
+                    heapCell[i] = heapCell[child]
+                    heapDist[i] = heapDist[child]
+                    i = child
+                }
+                heapCell[i] = lc
+                heapDist[i] = ld
+            }
+            if (d > dist[cur]) continue
+            val o = owner[cur]
+            val cx = cur % w; val cy = cur / w
+            val rowOff = cy * w
+            relax(rowOff + ((cx + 1) % w), d, o)
+            relax(rowOff + ((cx - 1 + w) % w), d, o)
+            if (cy > 0) relax((cy - 1) * w + cx, d, o)
+            if (cy + 1 < h) relax((cy + 1) * w + cx, d, o)
+        }
+
+        val buckets = Array(seedCount) { ArrayList<Int>() }
+        for (i in cells.indices) {
+            val c = cells[i]
+            val o = owner[c]
+            buckets[if (o in 0 until seedCount) o else 0].add(c)
         }
         return buckets.filter { it.isNotEmpty() }
     }
@@ -911,36 +1028,86 @@ object PlanetaryWorldEngine {
     ): Pair<Int, Int> {
         if (cells.size <= 3) return (cells.first() % w) to (cells.first() / w)
         val stride = (cells.size / 180).coerceAtLeast(1)
-        // Collect border cells of this region (fast distance proxy)
-        val borders = ArrayList<Int>()
-        for (c in cells) {
+
+        // Collect border cells of this region in a flat IntArray
+        var bordersCap = maxOf(16, cells.size / 2)
+        var borders = IntArray(bordersCap)
+        var borderCount = 0
+        for (i in cells.indices) {
+            val c = cells[i]
             val cx = c % w; val cy = c / w
-            val isEdge = regionIdMap[cy * w + ((cx + 1) % w)] != rId ||
-                regionIdMap[cy * w + ((cx - 1 + w) % w)] != rId ||
+            val rowOff = cy * w
+            val isEdge = regionIdMap[rowOff + ((cx + 1) % w)] != rId ||
+                regionIdMap[rowOff + ((cx - 1 + w) % w)] != rId ||
                 cy == 0 || regionIdMap[(cy - 1) * w + cx] != rId ||
                 cy == h - 1 || regionIdMap[(cy + 1) * w + cx] != rId
-            if (isEdge) borders.add(c)
+            if (isEdge) {
+                if (borderCount >= bordersCap) {
+                    bordersCap *= 2
+                    borders = borders.copyOf(bordersCap)
+                }
+                borders[borderCount++] = c
+            }
         }
-        if (borders.isEmpty()) return (cells.first() % w) to (cells.first() / w)
-        val bStride = (borders.size / 90).coerceAtLeast(1)
+        if (borderCount == 0) return (cells.first() % w) to (cells.first() / w)
+
+        val rowCos = FloatArray(h)
+        val rowSin = FloatArray(h)
+        for (y in 0 until h) {
+            val latRad = cellLatDeg(y, h) * PI / 180.0
+            rowCos[y] = cos(latRad).toFloat()
+            rowSin[y] = sin(latRad).toFloat()
+        }
+        val colSin = FloatArray(w)
+        val colCos = FloatArray(w)
+        for (x in 0 until w) {
+            val lonRad = cellLonDeg(x, w) * PI / 180.0
+            colSin[x] = sin(lonRad).toFloat()
+            colCos[x] = cos(lonRad).toFloat()
+        }
+
+        // Strided border unit-vector arrays
+        val bStride = (borderCount / 90).coerceAtLeast(1)
+        val sampleCount = (borderCount + bStride - 1) / bStride
+        val bx = FloatArray(sampleCount)
+        val by = FloatArray(sampleCount)
+        val bz = FloatArray(sampleCount)
+        var bs = 0
+        var bi = 0
+        while (bi < borderCount) {
+            val b = borders[bi]
+            val bCol = b % w; val bRow = b / w
+            val rc = rowCos[bRow]
+            bx[bs] = rc * colSin[bCol]
+            by[bs] = rowSin[bRow]
+            bz[bs] = rc * colCos[bCol]
+            bs++
+            bi += bStride
+        }
 
         var bestCell = cells.first()
         var bestScore = -1.0
-        for (ci in cells.indices step stride) {
+        var ci = 0
+        while (ci < cells.size) {
             val c = cells[ci]
             val cx = c % w; val cy = c / w
-            val cc = PlanetCoord(cellLatDeg(cy, h), cellLonDeg(cx, w))
-            var minDist = Double.MAX_VALUE
-            for (bi in borders.indices step bStride) {
-                val b = borders[bi]
-                val d = greatCircleKm(cc, PlanetCoord(cellLatDeg(b / w, h), cellLonDeg(b % w, w)))
-                if (d < minDist) minDist = d
+            val rc = rowCos[cy]
+            val vx = rc * colSin[cx]
+            val vy = rowSin[cy]
+            val vz = rc * colCos[cx]
+            // Closest border cell has the maximum 3D unit-vector dot product
+            var maxDot = -2f
+            for (si in 0 until bs) {
+                val dot = vx * bx[si] + vy * by[si] + vz * bz[si]
+                if (dot > maxDot) maxDot = dot
             }
-            val score = minDist * rowWeight[cy]
+            val minAngle = acos(maxDot.coerceIn(-1f, 1f).toDouble())
+            val score = minAngle * rowWeight[cy]
             if (score > bestScore) {
                 bestScore = score
                 bestCell = c
             }
+            ci += stride
         }
         return (bestCell % w) to (bestCell / w)
     }

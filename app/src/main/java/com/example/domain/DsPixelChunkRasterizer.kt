@@ -10,16 +10,20 @@ package com.example.domain
 object DsPixelChunkRasterizer {
     const val TILE = DsPixelSpriteAtlas.TILE // 16
     private val ALL_BIOMES: Array<TtrpgBiome> = TtrpgBiome.entries.toTypedArray()
+    private const val MAX_PIN_GRID_POOL = 4
     private val pinGridLock = Any()
-    private var pinGridScratch: Array<TtrpgPin?>? = null
+    private val pinGridPool = ArrayDeque<Array<TtrpgPin?>>(MAX_PIN_GRID_POOL)
 
     private fun acquirePinGrid(size: Int): Array<TtrpgPin?> {
         synchronized(pinGridLock) {
-            val g = pinGridScratch
-            pinGridScratch = null
-            if (g != null && g.size >= size) {
-                g.fill(null, 0, size)
-                return g
+            val iter = pinGridPool.iterator()
+            while (iter.hasNext()) {
+                val g = iter.next()
+                if (g.size >= size) {
+                    iter.remove()
+                    g.fill(null, 0, size)
+                    return g
+                }
             }
         }
         return arrayOfNulls(size)
@@ -29,12 +33,51 @@ object DsPixelChunkRasterizer {
         if (grid == null) return
         grid.fill(null)
         synchronized(pinGridLock) {
-            if (pinGridScratch == null) pinGridScratch = grid
+            if (pinGridPool.size < MAX_PIN_GRID_POOL) {
+                pinGridPool.addLast(grid)
+            }
         }
     }
 
     fun trimCaches() {
-        synchronized(pinGridLock) { pinGridScratch = null }
+        synchronized(pinGridLock) { pinGridPool.clear() }
+    }
+
+    /** Precomputes fixed non-ramp sprite symbol colors once per chunk to avoid per-pixel applyLighting calls. */
+    private fun buildSpriteLut(
+        timeOfDay: TimeOfDay,
+        allowNightWindowGlow: Boolean,
+        darkTheme: Boolean,
+        season: WorldSeason
+    ): IntArray {
+        val lut = IntArray(128)
+        val isNight = timeOfDay == TimeOfDay.NIGHT
+        lut['T'.code] = DsPixelPalettes.applyLighting(DsPixelPalettes.trunkLight, timeOfDay, darkTheme)
+        lut['t'.code] = DsPixelPalettes.applyLighting(DsPixelPalettes.trunkDark, timeOfDay, darkTheme)
+        lut['W'.code] = if (season == WorldSeason.WINTER) {
+            DsPixelPalettes.applyLighting(DsPixelPalettes.rgb(242, 248, 255), timeOfDay, darkTheme)
+        } else {
+            DsPixelPalettes.applyLighting(DsPixelPalettes.rgb(248, 246, 238), timeOfDay, darkTheme)
+        }
+        lut['G'.code] = if (isNight && allowNightWindowGlow) {
+            DsPixelPalettes.windowNightGlow
+        } else {
+            DsPixelPalettes.applyLighting(DsPixelPalettes.windowDay, timeOfDay, darkTheme)
+        }
+        lut['R'.code] = DsPixelPalettes.applyLighting(DsPixelPalettes.rgb(212, 56, 56), timeOfDay, darkTheme)
+        lut['r'.code] = DsPixelPalettes.applyLighting(DsPixelPalettes.rgb(148, 34, 38), timeOfDay, darkTheme)
+        lut['Y'.code] = if (isNight && allowNightWindowGlow) {
+            DsPixelPalettes.rgb(252, 212, 82)
+        } else {
+            DsPixelPalettes.applyLighting(DsPixelPalettes.rgb(242, 194, 58), timeOfDay, darkTheme)
+        }
+        lut['C'.code] = if (isNight && allowNightWindowGlow) {
+            DsPixelPalettes.rgb(104, 232, 246)
+        } else {
+            DsPixelPalettes.applyLighting(DsPixelPalettes.rgb(68, 196, 232), timeOfDay, darkTheme)
+        }
+        lut['k'.code] = DsPixelPalettes.groundShadow
+        return lut
     }
 
     /** Alpha-composites src over opaque dst pixel cleanly without allocations. */
@@ -55,7 +98,7 @@ object DsPixelChunkRasterizer {
         return (0xFF shl 24) or (rr shl 16) or (rg shl 8) or rb
     }
 
-    /** Stamps a 16×16 glyph into outPixels at tile origin (tx, ty). */
+    /** Stamps a 16×16 glyph into outPixels at tile origin (tx, ty) using precomputed chunk sprite LUT. */
     private fun stampGlyph(
         out: IntArray,
         outW: Int,
@@ -63,10 +106,7 @@ object DsPixelChunkRasterizer {
         tileOffY: Int,
         glyph: DsPixelSpriteAtlas.Glyph,
         ramp: DsRamp,
-        timeOfDay: TimeOfDay,
-        allowNightWindowGlow: Boolean,
-        darkTheme: Boolean,
-        season: WorldSeason
+        spriteLut: IntArray
     ) {
         val codes = glyph.codes
         for (py in 0 until TILE) {
@@ -75,7 +115,14 @@ object DsPixelChunkRasterizer {
             for (px in 0 until TILE) {
                 val c = codes[gRow + px]
                 if (c != 0.toByte()) {
-                    val col = DsPixelSpriteAtlas.resolvePixel(c, ramp, timeOfDay, allowNightWindowGlow, darkTheme, season)
+                    val col = when (c.toInt().toChar()) {
+                        'O' -> ramp.outline
+                        'S' -> ramp.shadow
+                        'B' -> ramp.base
+                        'H' -> ramp.highlight
+                        'A' -> ramp.accent
+                        else -> spriteLut[c.toInt() and 0x7F]
+                    }
                     if (col != 0) {
                         out[rowOff + px] = blendOver(out[rowOff + px], col)
                     }
@@ -113,6 +160,11 @@ object DsPixelChunkRasterizer {
         val waterBands = DsPixelPalettes.waterBands(season, darkTheme, timeOfDay)
         val foamBright = DsPixelPalettes.applyLighting(DsPixelPalettes.foam, timeOfDay, darkTheme)
         val foamSoft = DsPixelPalettes.applyLighting(DsPixelPalettes.foamSoft, timeOfDay, darkTheme)
+        val lakeBank = DsPixelPalettes.applyLighting(
+            DsPixelPalettes.rgb(196, 174, 134),
+            timeOfDay,
+            darkTheme
+        )
         val lakeBase = DsPixelPalettes.applyLighting(
             DsPixelPalettes.rgb(58, 178, 224),
             timeOfDay,
@@ -137,6 +189,7 @@ object DsPixelChunkRasterizer {
         val cliffMid = DsPixelPalettes.applyLighting(DsPixelPalettes.cliffRockMid, timeOfDay, darkTheme)
         val cliffDark = DsPixelPalettes.applyLighting(DsPixelPalettes.cliffRockDark, timeOfDay, darkTheme)
         val cliffShadow = DsPixelPalettes.applyLighting(DsPixelPalettes.cliffShadow, timeOfDay, darkTheme)
+        val spriteLut = buildSpriteLut(timeOfDay, allowNightWindowGlow, darkTheme, season)
         val lavaGlow = DsPixelPalettes.rgb(255, 132, 36)
         val lavaCore = DsPixelPalettes.rgb(255, 214, 92)
         val showLavaGlow = timeOfDay == TimeOfDay.DUSK || timeOfDay == TimeOfDay.NIGHT || darkTheme
@@ -144,22 +197,23 @@ object DsPixelChunkRasterizer {
 
         // Pooled pin grid lookup for current chunk tiles (zero alloc per chunk!)
         var pinGrid: Array<TtrpgPin?>? = null
-        if (drawLandmarks && pins.isNotEmpty()) {
-            val chunkTilesH = ey - sy
-            val grid = acquirePinGrid(chunkTilesW * chunkTilesH)
-            for (i in pins.indices) {
-                val p = pins[i]
-                if (p.tileX in sx until ex && p.tileY in sy until ey) {
-                    grid[(p.tileY - sy) * chunkTilesW + (p.tileX - sx)] = p
+        try {
+            if (drawLandmarks && pins.isNotEmpty()) {
+                val chunkTilesH = ey - sy
+                val grid = acquirePinGrid(chunkTilesW * chunkTilesH)
+                pinGrid = grid
+                for (i in pins.indices) {
+                    val p = pins[i]
+                    if (p.tileX in sx until ex && p.tileY in sy until ey) {
+                        grid[(p.tileY - sy) * chunkTilesW + (p.tileX - sx)] = p
+                    }
                 }
             }
-            pinGrid = grid
-        }
 
-        val seed = region.seed
-        for (ty in sy until ey) {
-            val oy = (ty - sy) * TILE
-            for (tx in sx until ex) {
+            val seed = region.seed
+            for (ty in sy until ey) {
+                val oy = (ty - sy) * TILE
+                for (tx in sx until ex) {
                 val ox = (tx - sx) * TILE
                 val biome = region.biomeAt(tx, ty)
                 val hVal = DsPixelPalettes.hash256(tx, ty, seed)
@@ -211,13 +265,13 @@ object DsPixelChunkRasterizer {
                                 col = if (d <= 1 || biome == TtrpgBiome.FRESHWATER_LAKE) foamSoft else waterBands[0]
                             }
 
-                            // Crisp 2-frame white DS coastal shoreline foam hugging adjacent land!
+                            // Crisp symmetric 2-frame white DS coastal shoreline foam hugging adjacent land!
                             val foamBand = 2 + foamShift
                             val onFoam =
                                 (nLand && py < foamBand) ||
-                                    (sLand && py >= TILE - 1 - foamShift) ||
+                                    (sLand && py >= TILE - foamBand) ||
                                     (wLand && px < foamBand) ||
-                                    (eLand && px >= TILE - 1 - foamShift)
+                                    (eLand && px >= TILE - foamBand)
                             if (onFoam) {
                                 col = if ((nLand && py == 0) || (wLand && px == 0) || (sLand && py == TILE - 1) || (eLand && px == TILE - 1)) {
                                     foamBright
@@ -316,13 +370,18 @@ object DsPixelChunkRasterizer {
                             if (eL && eB != biome && eB != TtrpgBiome.URBAN_METRO && px >= 13 && bayer >= (15 - px)) col = eRamp.base
                         }
 
-                        // Rounded corner clipping into shallow sea foam on exposed ocean corners
+                        // Rounded corner clipping into sea foam (or soft sandy/muddy bank for inland lakes)
                         val cutNW = !nL && !wL && ((px == 0 && py < 2) || (py == 0 && px < 2))
                         val cutNE = !nL && !eL && ((px == 15 && py < 2) || (py == 0 && px >= 14))
                         val cutSW = !sL && !wL && ((px == 0 && py >= 14) || (py == 15 && px < 2))
                         val cutSE = !sL && !eL && ((px == 15 && py >= 14) || (py == 15 && px >= 14))
                         if (cutNW || cutNE || cutSW || cutSE) {
-                            col = foamBright
+                            val isLakeCorner =
+                                (cutNW && (nB == TtrpgBiome.FRESHWATER_LAKE || wB == TtrpgBiome.FRESHWATER_LAKE)) ||
+                                    (cutNE && (nB == TtrpgBiome.FRESHWATER_LAKE || eB == TtrpgBiome.FRESHWATER_LAKE)) ||
+                                    (cutSW && (sB == TtrpgBiome.FRESHWATER_LAKE || wB == TtrpgBiome.FRESHWATER_LAKE)) ||
+                                    (cutSE && (sB == TtrpgBiome.FRESHWATER_LAKE || eB == TtrpgBiome.FRESHWATER_LAKE))
+                            col = if (isLakeCorner) lakeBank else foamBright
                         } else if (!nL && py == 0) {
                             col = hiTone // sunlit coast lip
                         } else if (!sL && py == 15) {
@@ -337,7 +396,7 @@ object DsPixelChunkRasterizer {
 
                 // Special Harbor timber plank texture
                 if (isPier) {
-                    stampGlyph(out, outW, ox, oy, DsPixelSpriteAtlas.PIER_PLANK, ramp, timeOfDay, allowNightWindowGlow, darkTheme, season)
+                    stampGlyph(out, outW, ox, oy, DsPixelSpriteAtlas.PIER_PLANK, ramp, spriteLut)
                 }
 
                 // Volcanic caldera ember cracks glow warmly at dusk/night (zero alloc!)
@@ -356,7 +415,8 @@ object DsPixelChunkRasterizer {
 
                 // --- 3-PART AUTHENTIC DS VERTICAL CLIFFS on steep elevation drops ---
                 val cliffThreshold = 12
-                if (sL && elev - sElev >= cliffThreshold) {
+                val hasSouthCliff = sL && elev - sElev >= cliffThreshold
+                if (hasSouthCliff) {
                     // South-facing 5px striated rock cliff wall + top sunlit rim
                     for (px in 0 until TILE) {
                         val rockStripe = ((tx * 16 + px) and 3)
@@ -496,7 +556,7 @@ object DsPixelChunkRasterizer {
                 val pinHere = pinGrid?.get((ty - sy) * chunkTilesW + (tx - sx))
                 if (pinHere != null) {
                     val glyph = DsPixelSpriteAtlas.landmarkGlyphFor(pinHere.category)
-                    stampGlyph(out, outW, ox, oy, glyph, ramp, timeOfDay, allowNightWindowGlow, darkTheme, season)
+                    stampGlyph(out, outW, ox, oy, glyph, ramp, spriteLut)
                     // Animated 2-frame warm hearth/chimney smoke pixels over towns, gyms & camps
                     if (pinHere.category == TtrpgPinCategory.TOWN ||
                         pinHere.category == TtrpgPinCategory.CITY ||
@@ -510,17 +570,19 @@ object DsPixelChunkRasterizer {
                             out[(sy1 + 1) * outW + (sx1 - 1).coerceAtLeast(0)] = smokeCol
                         }
                     }
-                } else if (drawProps && road == 0 && river == 0 && !isPier) {
+                } else if (drawProps && road == 0 && river == 0 && !isPier && !hasSouthCliff) {
                     val propGlyph = pickPropGlyph(biome, hVal, season)
                     if (propGlyph != null) {
                         // Gentle 1px wind sway for meadow flowers on alternating foam frames
                         val sway = if (biome == TtrpgBiome.MEADOW_FLOWER && (hVal and 3) == 0 && foamFrame and 1 == 1) 1 else 0
-                        stampGlyph(out, outW, (ox + sway).coerceAtMost(outW - TILE), oy, propGlyph, ramp, timeOfDay, allowNightWindowGlow, darkTheme, season)
+                        stampGlyph(out, outW, (ox + sway).coerceAtMost(outW - TILE), oy, propGlyph, ramp, spriteLut)
                     }
                 }
             }
         }
-        releasePinGrid(pinGrid)
+        } finally {
+            releasePinGrid(pinGrid)
+        }
     }
 
     private fun pickPropGlyph(biome: TtrpgBiome, h: Int, season: WorldSeason): DsPixelSpriteAtlas.Glyph? = when (biome) {

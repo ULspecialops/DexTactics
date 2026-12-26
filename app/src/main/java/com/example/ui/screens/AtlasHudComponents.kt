@@ -57,21 +57,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.FerryVessel
 import com.example.domain.MassOutbreak
 import com.example.domain.RegionWeather
 import com.example.domain.RoamingActor
+import com.example.domain.RulerMetrics
 import com.example.domain.RulerSummary
 import com.example.domain.TimeOfDay
 import com.example.domain.WorldClockState
@@ -79,6 +81,7 @@ import com.example.domain.artworkUrlFor
 import com.example.ui.components.PokemonArtwork
 import com.example.ui.components.TypeBadge
 import com.example.ui.theme.DarkInk
+import com.example.ui.theme.IbmPlexMonoFontFamily
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.ScannerCyan
 import com.example.ui.theme.SensorCrimson
@@ -90,6 +93,27 @@ import com.example.ui.theme.TacticalEmerald
 import com.example.ui.theme.TacticalPanel
 import com.example.ui.theme.TacticalSurface
 import kotlin.math.roundToInt
+
+private val SharedPixelCompassBitmap: ImageBitmap by lazy {
+    val g = com.example.domain.DsPixelSpriteAtlas.COMPASS_ROSE
+    val ramp = com.example.domain.DsPixelPalettes.biomeRamp(
+        com.example.domain.TtrpgBiome.MOUNTAIN_PEAK,
+        com.example.domain.WorldSeason.SUMMER,
+        darkTheme = false,
+        timeOfDay = com.example.domain.TimeOfDay.DAY
+    )
+    val px = IntArray(com.example.domain.DsPixelSpriteAtlas.PIXELS)
+    for (i in px.indices) {
+        val c = g.codes[i]
+        if (c != 0.toByte()) {
+            px[i] = com.example.domain.DsPixelSpriteAtlas.resolvePixel(
+                c, ramp, com.example.domain.TimeOfDay.DAY, allowNightWindowGlow = false,
+                darkTheme = false, season = com.example.domain.WorldSeason.SUMMER
+            )
+        }
+    }
+    android.graphics.Bitmap.createBitmap(px, 16, 16, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+}
 
 fun timeIcon(tod: TimeOfDay): ImageVector = when (tod) {
     TimeOfDay.DAWN -> Icons.Rounded.WbTwilight
@@ -135,7 +159,7 @@ fun WorldClockWeatherPill(
             Text(
                 "${clock.hour.toString().padStart(2, '0')}:00",
                 style = MaterialTheme.typography.labelMedium,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = IbmPlexMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 color = IceWhite
             )
@@ -155,13 +179,18 @@ fun WorldClockWeatherDialog(
     onSyncWeatherToArena: (RegionWeather) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(4.dp), color = TacticalSurface, tonalElevation = 0.dp, modifier = Modifier.border(1.5.dp, TacticalBorder, RoundedCornerShape(4.dp))) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(4.dp),
+            color = TacticalSurface,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(0.94f).border(1.5.dp, TacticalBorder, RoundedCornerShape(4.dp))
+        ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("World Clock & Weather", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, color = IceWhite)
-                        Text("${clock.formattedClock} · ${clock.timeOfDay.label}", style = MaterialTheme.typography.labelSmall, color = TacticalAmber, fontFamily = FontFamily.Monospace)
+                        Text("${clock.formattedClock} · ${clock.timeOfDay.label}", style = MaterialTheme.typography.labelSmall, color = TacticalAmber, fontFamily = IbmPlexMonoFontFamily)
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = SlateMuted)
@@ -254,12 +283,12 @@ fun AtlasMiniMap(
     val viewportColor = ScannerCyan
     Surface(
         shape = RoundedCornerShape(3.dp),
-        color = Color(0xCC0A1A30),
-        shadowElevation = 6.dp,
+        color = TacticalSurface.copy(alpha = 0.90f),
+        shadowElevation = 0.dp,
         modifier = modifier
             .size(width = 112.dp, height = 78.dp)
             .clip(RoundedCornerShape(3.dp))
-            .border(1.5.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(3.dp))
+            .border(1.5.dp, TacticalBorder, RoundedCornerShape(3.dp))
             .testTag("atlas_minimap")
     ) {
         Canvas(
@@ -361,7 +390,7 @@ fun RulerMeasurementBar(
                     "Cost ${String.format(java.util.Locale.US, "%.1f", summary.totalMoveCost)} · ${summary.roadTiles} road · ${summary.roughTiles} rough · ${summary.waterTiles} water",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateLight,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = IbmPlexMonoFontFamily
                 )
                 Button(
                     onClick = onConvertToRoute,
@@ -456,7 +485,7 @@ fun LivingActorDialog(
                                     "Speed ${String.format(java.util.Locale.US, "%.2f", r.speedMultiplier)}× · ${r.domain.label}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SlateLight,
-                                    fontFamily = FontFamily.Monospace
+                                    fontFamily = IbmPlexMonoFontFamily
                                 )
                             }
                             Text(
@@ -495,7 +524,7 @@ fun LivingActorDialog(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PokemonArtwork(url = artworkUrlFor(ob.speciesId, shinyMode), contentDescription = ob.displayName, size = 56.dp)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Lv.${ob.level} · ${ob.shinyMultiplier}× Shiny · ${ob.remainingHours}h left", style = MaterialTheme.typography.labelSmall, color = TacticalAmber, fontFamily = FontFamily.Monospace)
+                            Text("Lv.${ob.level} · ${ob.shinyMultiplier}× Shiny · ${ob.remainingHours}h left", style = MaterialTheme.typography.labelSmall, color = TacticalAmber, fontFamily = IbmPlexMonoFontFamily)
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { ob.types.forEach { TypeBadge(it) } }
                         }
                     }
@@ -526,38 +555,22 @@ fun CompassRoseAndScaleBar(
     modifier: Modifier = Modifier,
     artStyle: com.example.domain.AtlasArtStyle = com.example.domain.AtlasArtStyle.PIXEL_DS
 ) {
-    val kmPerTile = 8.0f
+    val kmPerTile = RulerMetrics.KM_PER_TILE
     val targetKm = when {
-        tileScreenPx * 5f >= 120f -> 10
-        tileScreenPx * 5f >= 60f -> 25
-        else -> 40
+        tileScreenPx * 5f >= 120f -> 5
+        tileScreenPx * 5f >= 60f -> 10
+        else -> 20
     }
     val barPx = ((targetKm / kmPerTile) * tileScreenPx).coerceIn(36f, 110f)
-    val pixelCompass = androidx.compose.runtime.remember {
-        val g = com.example.domain.DsPixelSpriteAtlas.COMPASS_ROSE
-        val ramp = com.example.domain.DsPixelPalettes.biomeRamp(
-            com.example.domain.TtrpgBiome.MOUNTAIN_PEAK,
-            com.example.domain.WorldSeason.SUMMER,
-            darkTheme = false,
-            timeOfDay = com.example.domain.TimeOfDay.DAY
-        )
-        val px = IntArray(com.example.domain.DsPixelSpriteAtlas.PIXELS)
-        for (i in px.indices) {
-            val c = g.codes[i]
-            if (c != 0.toByte()) {
-                px[i] = com.example.domain.DsPixelSpriteAtlas.resolvePixel(
-                    c, ramp, com.example.domain.TimeOfDay.DAY, allowNightWindowGlow = false,
-                    darkTheme = false, season = com.example.domain.WorldSeason.SUMMER
-                )
-            }
-        }
-        android.graphics.Bitmap.createBitmap(px, 16, 16, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
-    }
+    val pixelCompass = SharedPixelCompassBitmap
+    val northPath = remember { Path() }
+    val southPath = remember { Path() }
+    val compassRingStroke = remember { Stroke(width = 1.2f) }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(TacticalSurface.copy(alpha = 0.90f))
-            .border(1.dp, TacticalBorder, RoundedCornerShape(6.dp))
+            .border(1.dp, TacticalBorder, RoundedCornerShape(4.dp))
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -574,21 +587,19 @@ fun CompassRoseAndScaleBar(
             androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp)) {
                 val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 val r = size.minDimension * 0.46f
-                drawCircle(color = androidx.compose.ui.graphics.Color(0xFF6E6758), radius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f))
-                val north = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(c.x, c.y - r)
-                    lineTo(c.x - r * 0.3f, c.y)
-                    lineTo(c.x + r * 0.3f, c.y)
-                    close()
-                }
-                val south = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(c.x, c.y + r)
-                    lineTo(c.x - r * 0.3f, c.y)
-                    lineTo(c.x + r * 0.3f, c.y)
-                    close()
-                }
-                drawPath(north, androidx.compose.ui.graphics.Color(0xFFC83232))
-                drawPath(south, androidx.compose.ui.graphics.Color(0xFF6E6758))
+                drawCircle(color = androidx.compose.ui.graphics.Color(0xFF6E6758), radius = r, style = compassRingStroke)
+                northPath.reset()
+                northPath.moveTo(c.x, c.y - r)
+                northPath.lineTo(c.x - r * 0.3f, c.y)
+                northPath.lineTo(c.x + r * 0.3f, c.y)
+                northPath.close()
+                southPath.reset()
+                southPath.moveTo(c.x, c.y + r)
+                southPath.lineTo(c.x - r * 0.3f, c.y)
+                southPath.lineTo(c.x + r * 0.3f, c.y)
+                southPath.close()
+                drawPath(northPath, androidx.compose.ui.graphics.Color(0xFFC83232))
+                drawPath(southPath, androidx.compose.ui.graphics.Color(0xFF6E6758))
             }
         }
         Column(horizontalAlignment = Alignment.Start) {

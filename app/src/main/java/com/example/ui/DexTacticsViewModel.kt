@@ -2168,6 +2168,7 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
             com.example.ui.map.DevicePerfDetector.deleteWorldKeys(getApplication(), worldId)
             worldSnapshot?.regions?.forEach { reg ->
                 com.example.data.AtlasTokensStore.deleteRegionKeys(getApplication(), reg.id)
+                com.example.data.AtlasOverlayStore.deleteRegionKeys(getApplication(), reg.id)
             }
             if (_activeWorldId.value == worldId) {
                 _activeWorldId.value = null
@@ -2240,7 +2241,11 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
 
     private suspend fun syncAtlasPinFromLeagueNode(node: com.example.domain.GymLeagueNodeModel, cleared: Boolean) {
         for (world in ttrpgWorlds.value) {
-            val matchedPin = com.example.domain.AtlasLeagueSyncEngine.findMatchingPinForNode(node, world.pins)
+            val matchedPin = com.example.domain.AtlasLeagueSyncEngine.findMatchingPinForNode(
+                node,
+                world.pins,
+                gymLeagueNodes.value
+            )
             if (matchedPin != null && com.example.domain.AtlasLeagueSyncEngine.isPinCleared(matchedPin.note) != cleared) {
                 val updatedNote = com.example.domain.AtlasLeagueSyncEngine.withClearedMarker(matchedPin.note, cleared)
                 repository.upsertTtrpgPin(
@@ -3541,13 +3546,19 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
         repository.regionPainterOverrides
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private var activeAtlasWorldDay: Int = 1
+
+    fun setActiveAtlasWorldDay(day: Int) {
+        activeAtlasWorldDay = day.coerceAtLeast(1)
+    }
+
     fun logChronicle(
         kind: com.example.domain.ChronicleEventKind,
         title: String,
         detail: String = "",
         worldId: String = activeWorldId.value ?: ttrpgWorlds.value.firstOrNull()?.id ?: "default",
         regionId: String = activeRegionId.value.orEmpty(),
-        worldDay: Int = 1,
+        worldDay: Int = activeAtlasWorldDay,
         tileX: Int = -1,
         tileY: Int = -1
     ) {
@@ -3618,6 +3629,7 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                 current.regions.forEach { region ->
                     com.example.domain.HabitatZoneEngine.invalidateRegion(region.id)
                 }
+                com.example.domain.WorldSimulationEngine.clearRoamerCache()
                 rebuilt to removed
             }
             repository.applyRebuiltWorldEcology(result.world, removedIds)
@@ -3663,12 +3675,16 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
     fun saveRegionPainterOverride(override: com.example.domain.RegionPainterOverrideModel) {
         viewModelScope.launch {
             repository.saveRegionPainterOverride(override)
+            com.example.domain.HabitatZoneEngine.invalidateRegion(override.regionId)
+            com.example.domain.WorldSimulationEngine.clearRoamerCache()
         }
     }
 
     fun resetRegionPainterOverride(regionId: String) {
         viewModelScope.launch {
             repository.deleteRegionPainterOverride(regionId)
+            com.example.domain.HabitatZoneEngine.invalidateRegion(regionId)
+            com.example.domain.WorldSimulationEngine.clearRoamerCache()
             playSfx(com.example.domain.DsSfxType.UI_BACK)
             _snackbarMessage.value = "Cleared map painter edits"
         }

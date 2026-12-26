@@ -9,6 +9,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -57,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +84,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +118,7 @@ import com.example.domain.PlanetarySettings
 import com.example.domain.ResolvedPerfProfile
 import com.example.domain.TtrpgWorld
 import com.example.domain.WorldClockState
+import com.example.domain.WorldFrontsAndFactionsEngine
 import com.example.domain.WorldSeason
 import com.example.ui.components.FieldSheet
 import com.example.ui.components.LcdWell
@@ -128,7 +133,10 @@ import com.example.ui.theme.TacticalAmber
 import com.example.ui.theme.TacticalBorder
 import com.example.ui.theme.TacticalEmerald
 import com.example.ui.theme.TacticalSurface
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -217,9 +225,10 @@ fun PlanetGlobeOverview(
     var useGlRenderer by remember { mutableStateOf(true) }
     var glViewRef by remember { mutableStateOf<PlanetGlTextureView?>(null) }
 
-    // Bake HD PBR textures off the main thread (scale down to 512×256 on ultra low-RAM devices)
-    val bakeW = if (perfProfile.effectiveTierName == "Ultra Perf") 512 else HdPlanetTextureBaker.HD_W
-    val bakeH = if (perfProfile.effectiveTierName == "Ultra Perf") 256 else HdPlanetTextureBaker.HD_H
+    // Bake HD PBR textures off the main thread using adaptive resolution for the resolved perf tier
+    val (bakeW, bakeH) = remember(perfProfile.effectiveTierName) {
+        HdPlanetTextureBaker.adaptiveBakeSize(perfProfile.effectiveTierName)
+    }
 
     var hdBundle by remember(world.id) { mutableStateOf<HdPlanetTextureBundle?>(null) }
     var isBaking by remember(world.id) { mutableStateOf(true) }
@@ -231,7 +240,7 @@ fun PlanetGlobeOverview(
         isBaking = true
         val startNs = System.nanoTime()
         val baked = withContext(Dispatchers.Default) {
-            HdPlanetTextureBaker.bakeSync(
+            HdPlanetTextureBaker.bakeAsync(
                 world = world,
                 darkTheme = darkTheme,
                 layerMode = layerMode,
@@ -268,6 +277,15 @@ fun PlanetGlobeOverview(
     }
     val fallbackImgA = remember(fallbackBmpA) { fallbackBmpA?.asImageBitmap() }
     val fallbackImgB = remember(fallbackBmpB) { fallbackBmpB?.asImageBitmap() }
+    val fallbackInFlight = remember(useGlRenderer, fallbackDiameter) { AtomicBoolean(false) }
+    val fallbackDrawJob = remember(useGlRenderer, fallbackDiameter) { AtomicReference<Job?>(null) }
+    DisposableEffect(fallbackBmpA, fallbackBmpB) {
+        onDispose {
+            fallbackDrawJob.getAndSet(null)?.cancel()
+            if (fallbackBmpA != null && !fallbackBmpA.isRecycled) fallbackBmpA.recycle()
+            if (fallbackBmpB != null && !fallbackBmpB.isRecycled) fallbackBmpB.recycle()
+        }
+    }
 
     val camera = remember(world.id) { GlobeCameraHolder() }
     val glFrameState = remember(world.id) { PlanetGlFrameState() }
@@ -369,6 +387,21 @@ fun PlanetGlobeOverview(
             strokeWidth = 1.8f
         }
     }
+    val placedLabelXs = remember(placements.size) { FloatArray(placements.size) }
+    val placedLabelYs = remember(placements.size) { FloatArray(placements.size) }
+    val labelHalfWidths = remember(placements, labelPaint) {
+        FloatArray(placements.size) { i -> labelPaint.measureText(placements[i].regionName) * 0.5f + 10f }
+    }
+    val labelSelHalfWidths = remember(placements, labelSelPaint) {
+        FloatArray(placements.size) { i -> labelSelPaint.measureText(placements[i].regionName) * 0.5f + 10f }
+    }
+    val activeFronts = remember(world.seed, clock.dayCount, clock.hour) {
+        WorldFrontsAndFactionsEngine.computeActiveFronts(
+            worldSeed = world.seed,
+            worldDay = clock.dayCount,
+            hourOfDay = clock.hour
+        )
+    }
 
     val sunLonRad = (((clock.hour.toFloat() / 24f) - 0.5f) * 2f * PI).toFloat()
     val tiltRad = (PlanetAtlasEngine.axialTiltForSeason(activeSeason) * PI / 180.0).toFloat()
@@ -403,25 +436,43 @@ fun PlanetGlobeOverview(
         val px = fallbackPixels ?: return
         val bmpA = fallbackBmpA ?: return
         val bmpB = fallbackBmpB ?: return
+        if (bmpA.isRecycled || bmpB.isRecycled) return
+        if (!fallbackInFlight.compareAndSet(false, true)) return
         val writeA = !camera.frontIsA
         val target = if (writeA) bmpA else bmpB
-        scope.launch {
-            val start = System.nanoTime()
-            withContext(Dispatchers.Default) {
-                PlanetAtlasEngine.renderGlobeFrame(
-                    out = px, lut = lut, texture = tex,
-                    yawRad = camera.yawRad, pitchRad = camera.pitchRad,
-                    sunLonRad = sunLonRad, season = activeSeason,
-                    cloudShift = camera.cloudPhase, currentShift = camera.cloudPhase * 1.8f,
-                    showClouds = showClouds, showDayNight = showDayNight,
-                    showCurrents = showCurrents, selectedRegionId = selectedNumericReg.toShort()
-                )
+        val reqYaw = camera.yawRad
+        val reqPitch = camera.pitchRad
+        val reqSunLon = sunLonRad
+        val reqSeason = activeSeason
+        val reqCloudShift = camera.cloudPhase
+        val reqShowClouds = showClouds
+        val reqShowDayNight = showDayNight
+        val reqShowCurrents = showCurrents
+        val reqSelId = selectedNumericReg.toShort()
+        val reqDia = fallbackDiameter
+        val job = scope.launch {
+            try {
+                val start = System.nanoTime()
+                withContext(Dispatchers.Default) {
+                    PlanetAtlasEngine.renderGlobeFrame(
+                        out = px, lut = lut, texture = tex,
+                        yawRad = reqYaw, pitchRad = reqPitch,
+                        sunLonRad = reqSunLon, season = reqSeason,
+                        cloudShift = reqCloudShift, currentShift = reqCloudShift * 1.8f,
+                        showClouds = reqShowClouds, showDayNight = reqShowDayNight,
+                        showCurrents = reqShowCurrents, selectedRegionId = reqSelId
+                    )
+                }
+                if (target.isRecycled) return@launch
+                target.setPixels(px, 0, reqDia, 0, 0, reqDia, reqDia)
+                camera.frontIsA = writeA
+                camera.frameSignal++
+                AtlasRenderStats.recordGlobeFrame(System.nanoTime() - start, reqDia)
+            } finally {
+                fallbackInFlight.set(false)
             }
-            target.setPixels(px, 0, fallbackDiameter, 0, 0, fallbackDiameter, fallbackDiameter)
-            camera.frontIsA = writeA
-            camera.frameSignal++
-            AtlasRenderStats.recordGlobeFrame(System.nanoTime() - start, fallbackDiameter)
         }
+        fallbackDrawJob.set(job)
     }
 
     fun pushFrame() {
@@ -648,8 +699,11 @@ fun PlanetGlobeOverview(
             val hPx = constraints.maxHeight.toFloat()
             val centerX = wPx * 0.5f
             val centerY = hPx * (if (chromeCollapsed) 0.48f else 0.46f)
-            // Breathing room for tilted rings & orbiting moon; expands when upper UI hides!
+            val isPortrait = hPx >= wPx
+            // Breathing room for tilted rings (outer radius 1.78×) & orbiting moon; expands when upper UI hides!
             val baseRadius = minOf(wPx, hPx) * when {
+                isPortrait && chromeCollapsed && showRings -> 0.275f
+                isPortrait && showRings -> 0.265f
                 chromeCollapsed && showRings -> 0.37f
                 chromeCollapsed -> 0.42f
                 showRings -> 0.34f
@@ -667,31 +721,36 @@ fun PlanetGlobeOverview(
 
             if (useGlRenderer) {
                 // Layer 0: Native-resolution Hardware OpenGL ES 2.0/3.0 Analytic Raycast 3D Globe
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PlanetGlTextureView(
-                            context = ctx,
-                            frameState = glFrameState,
-                            onGlInfo = { renderer, vram ->
-                                AtlasRenderStats.glRendererName = renderer
-                                AtlasRenderStats.glVramBytes = vram
-                            },
-                            onGlUnavailable = {
-                                useGlRenderer = false
-                                AtlasRenderStats.glRendererName = "Software Fallback"
+                key(world.id) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            PlanetGlTextureView(
+                                context = ctx,
+                                frameState = glFrameState,
+                                onGlInfo = { renderer, vram ->
+                                    AtlasRenderStats.glRendererName = renderer
+                                    AtlasRenderStats.glVramBytes = vram
+                                },
+                                onGlUnavailable = {
+                                    useGlRenderer = false
+                                    AtlasRenderStats.glRendererName = "Software Fallback"
+                                }
+                            ).also { tv ->
+                                glViewRef = tv
+                                hdBundle?.let { tv.setTextureBundle(it) }
                             }
-                        ).also { tv ->
+                        },
+                        update = { tv ->
                             glViewRef = tv
                             hdBundle?.let { tv.setTextureBundle(it) }
+                            tv.requestRender()
+                        },
+                        onRelease = { tv ->
+                            if (glViewRef === tv) glViewRef = null
                         }
-                    },
-                    update = { tv ->
-                        glViewRef = tv
-                        hdBundle?.let { tv.setTextureBundle(it) }
-                        tv.requestRender()
-                    }
-                )
+                    )
+                }
             } else {
                 // Seamless fallback only if EGL is unavailable
                 Image(
@@ -711,13 +770,25 @@ fun PlanetGlobeOverview(
                         contentDescription = "Interactive HD 3D planet globe showing $coverageText. Drag to spin, pinch to zoom, double-tap to reset, or use the Region Directory."
                     }
                     .pointerInput(world.id) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            camera.isDragging = true
+                            try {
+                                do {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                camera.isDragging = false
+                            }
+                        }
+                    }
+                    .pointerInput(world.id) {
                         var lastHudUpdateMs = 0L
                         detectTransformGestures { _, pan, zoom, _ ->
                             camera.targetYaw = null
                             camera.targetPitch = null
-                            camera.isDragging = true
                             val nextZoom = (camera.zoom * zoom).coerceIn(0.78f, 2.50f)
-                            if (!latestChromeCollapsed && (nextZoom > 1.18f || pan.y < -18f)) {
+                            if (!latestChromeCollapsed && nextZoom > 1.18f) {
                                 latestSetChromeCollapsed(true)
                             }
                             camera.zoom = nextZoom
@@ -734,7 +805,6 @@ fun PlanetGlobeOverview(
                                 hudLonDeg = PlanetAtlasEngine.wrapLon(camera.yawRad * 180f / PI.toFloat()).roundToInt()
                             }
                             latestPushFrame()
-                            camera.isDragging = false
                         }
                     }
                     .pointerInput(world.id) {
@@ -827,7 +897,8 @@ fun PlanetGlobeOverview(
                         style = Stroke(width = 3f)
                     )
                     val img = if (camera.frontIsA) fallbackImgA else fallbackImgB
-                    if (img != null) {
+                    val bmp = if (camera.frontIsA) fallbackBmpA else fallbackBmpB
+                    if (img != null && bmp != null && !bmp.isRecycled) {
                         val sz = (radiusPx * 2f).roundToInt().coerceAtLeast(1)
                         drawImage(
                             image = img,
@@ -876,12 +947,7 @@ fun PlanetGlobeOverview(
                     }
                 }
 
-                // Live advecting Weather Fronts (cached outside 60-120Hz draw loop to eliminate GC churn)
-                val activeFronts = livingSnapshotCache.getActiveFronts(
-                    worldSeed = world.seed,
-                    worldDay = clock.dayCount,
-                    hourOfDay = clock.hour
-                )
+                // Live advecting Weather Fronts (memoized outside 60-120Hz draw loop to eliminate GC churn)
                 activeFronts.forEach { wf ->
                     val fp = PlanetAtlasEngine.projectPoint(
                         wf.latDeg, wf.lonDeg, curYaw, curPitch, radiusPx, centerX, centerY, altitudeScale = 1.03f
@@ -969,17 +1035,15 @@ fun PlanetGlobeOverview(
 
                 // Collision-free DS pixel region callout plates with square beacons
                 val nativeCanvas = drawContext.canvas.nativeCanvas
-                val maxLabels = placements.size
-                val placedLabelYs = FloatArray(maxLabels)
-                val placedLabelXs = FloatArray(maxLabels)
                 var placedCount = 0
                 val padEdge = 16f
 
-                placements.forEach { p ->
+                for (pIdx in placements.indices) {
+                    val p = placements[pIdx]
                     val pt = PlanetAtlasEngine.projectPoint(
                         p.coord.latDeg, p.coord.lonDeg, curYaw, curPitch, radiusPx, centerX, centerY
                     )
-                    if (!pt.visible) return@forEach
+                    if (!pt.visible) continue
                     val fade = ((pt.zDepth + 0.02f) / 0.35f).coerceIn(0.32f, 1f)
                     val isSel = selectedNumericReg == p.numericRegionId.toInt()
                     val alpha = if (selectedNumericReg > 0 && !isSel) (fade * 0.50f) else fade
@@ -992,7 +1056,7 @@ fun PlanetGlobeOverview(
                     drawRect(Color(p.tintArgb).copy(alpha = alpha), Offset(pt.x - halfB + 1.5f, pt.y - halfB + 1.5f), Size(bSize - 3f, bSize - 3f))
 
                     val paint = if (isSel) labelSelPaint else labelPaint
-                    val halfW = paint.measureText(p.regionName) * 0.5f + 10f
+                    val halfW = if (isSel) labelSelHalfWidths[pIdx] else labelHalfWidths[pIdx]
                     val lx = pt.x.coerceIn(halfW + padEdge, (size.width - halfW - padEdge).coerceAtLeast(halfW + padEdge))
                     var ly = (pt.y - 18f).coerceAtLeast(32f)
                     for (j in 0 until placedCount) {
@@ -1651,7 +1715,7 @@ private fun pickRegionFromMap(
     mapW: Int,
     mapH: Int
 ): Short {
-    val invR = 1f / radiusPx.coerceAtLeast(1f)
+    val invR = 1f / radiusPx.coerceAtLeast(12f)
     val vx = (screenX - centerX) * invR
     val vy = -(screenY - centerY) * invR
     val r2 = vx * vx + vy * vy

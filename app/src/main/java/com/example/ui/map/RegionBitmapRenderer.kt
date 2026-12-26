@@ -10,6 +10,7 @@ import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.domain.TtrpgBiome
 import com.example.domain.TtrpgPin
@@ -46,43 +47,76 @@ enum class MapLod(val tilePx: Int, val drawProps: Boolean, val drawBuildings: Bo
 /** Mutable pooled Fog-of-War bitmap supporting instant dirty-rect updates without full reallocations. */
 class PooledFogSurface(val widthTiles: Int, val heightTiles: Int, val cellPx: Int = 10) {
     private val effectiveCellPx: Int = if (widthTiles * heightTiles > 9000) cellPx.coerceAtMost(6) else cellPx
-    val bitmap: Bitmap = Bitmap.createBitmap(
+    private var _bitmap: Bitmap? = Bitmap.createBitmap(
         (widthTiles * effectiveCellPx).coerceAtLeast(1),
         (heightTiles * effectiveCellPx).coerceAtLeast(1),
         Bitmap.Config.ARGB_8888
     )
-    val imageBitmap: ImageBitmap = bitmap.asImageBitmap()
-    private val canvas = Canvas(bitmap)
+    private var _imageBitmap: ImageBitmap? = _bitmap?.asImageBitmap()
+    private var _canvas: Canvas? = _bitmap?.let(::Canvas)
+
+    @Volatile
+    var isDisposed: Boolean = false
+        private set
+
+    val bitmap: Bitmap
+        get() = checkNotNull(_bitmap) { "PooledFogSurface has been disposed" }
+
+    val imageBitmap: ImageBitmap
+        get() = checkNotNull(_imageBitmap) { "PooledFogSurface has been disposed" }
+
     private val paint = PixelPaint.bitmap()
     private val rect = RectF()
     private var lastGm = false
     private var lastDark = false
 
+    fun dispose() {
+        if (isDisposed) return
+        isDisposed = true
+        _canvas = null
+        _imageBitmap = null
+        val bmp = _bitmap
+        _bitmap = null
+        if (bmp != null && !bmp.isRecycled) {
+            bmp.recycle()
+        }
+    }
+
     fun syncFull(region: TtrpgRegion, gmView: Boolean, darkTheme: Boolean) {
+        val bmp = _bitmap ?: return
+        val canvas = _canvas ?: return
+        if (isDisposed || bmp.isRecycled) return
         lastGm = gmView
         lastDark = darkTheme
-        bitmap.eraseColor(Color.TRANSPARENT)
-        repaintRegion(region, 0, 0, widthTiles - 1, heightTiles - 1)
+        bmp.eraseColor(Color.TRANSPARENT)
+        repaintRegion(canvas, region, 0, 0, widthTiles - 1, heightTiles - 1)
     }
 
     fun needsFullSync(gmView: Boolean, darkTheme: Boolean): Boolean =
         gmView != lastGm || darkTheme != lastDark
 
     fun repaintDirty(region: TtrpgRegion, minX: Int, minY: Int, maxX: Int, maxY: Int) {
-        val x0 = (minX - 1).coerceIn(0, widthTiles - 1)
-        val y0 = (minY - 1).coerceIn(0, heightTiles - 1)
-        val x1 = (maxX + 1).coerceIn(0, widthTiles - 1)
-        val y1 = (maxY + 1).coerceIn(0, heightTiles - 1)
+        val bmp = _bitmap ?: return
+        val canvas = _canvas ?: return
+        if (isDisposed || bmp.isRecycled) return
+        val x0 = (minX - 2).coerceIn(0, widthTiles - 1)
+        val y0 = (minY - 2).coerceIn(0, heightTiles - 1)
+        val x1 = (maxX + 2).coerceIn(0, widthTiles - 1)
+        val y1 = (maxY + 2).coerceIn(0, heightTiles - 1)
+        val drawX0 = (x0 - 1).coerceIn(0, widthTiles - 1)
+        val drawY0 = (y0 - 1).coerceIn(0, heightTiles - 1)
+        val drawX1 = (x1 + 1).coerceIn(0, widthTiles - 1)
+        val drawY1 = (y1 + 1).coerceIn(0, heightTiles - 1)
         val c = effectiveCellPx.toFloat()
-        // Clear dirty rect before repainting fog cells
+        // Clear dirty rect, then redraw with an extra 1-tile outer ring so rounded puffs never clip flat
         val save = canvas.save()
         canvas.clipRect(x0 * c, y0 * c, (x1 + 1) * c, (y1 + 1) * c)
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        repaintRegion(region, x0, y0, x1, y1)
+        repaintRegion(canvas, region, drawX0, drawY0, drawX1, drawY1)
         canvas.restoreToCount(save)
     }
 
-    private fun repaintRegion(region: TtrpgRegion, x0: Int, y0: Int, x1: Int, y1: Int) {
+    private fun repaintRegion(canvas: Canvas, region: TtrpgRegion, x0: Int, y0: Int, x1: Int, y1: Int) {
         val cloudColor = when {
             lastGm && lastDark -> Color.argb(96, 2, 6, 23)
             lastGm -> Color.argb(80, 15, 23, 42)
@@ -140,9 +174,27 @@ object RegionBitmapRenderer {
     private val mipCache = object : LruCache<String, ImageBitmap>(DEFAULT_MIP_CACHE_BYTES) {
         override fun sizeOf(key: String, value: ImageBitmap): Int =
             (value.width * value.height * 4).coerceAtLeast(1)
+
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: ImageBitmap, newValue: ImageBitmap?) {
+            if (evicted && newValue == null) {
+                val bmp = runCatching { oldValue.asAndroidBitmap() }.getOrNull() ?: return
+                if (!bmp.isRecycled && bmp.isMutable && bmp.config == Bitmap.Config.ARGB_8888) {
+                    offerBitmapToPool(bmp)
+                }
+            }
+        }
     }
     private val previewCache = object : LruCache<String, ImageBitmap>(14) {}
     private val opaqueBaseCache = object : LruCache<String, ImageBitmap>(8) {}
+
+    private fun offerBitmapToPool(bmp: Bitmap) {
+        if (bmp.isRecycled || !bmp.isMutable) return
+        synchronized(poolLock) {
+            if (bitmapPool.size < maxPooledBitmaps) {
+                bitmapPool.addLast(PooledBitmap(bmp, System.nanoTime()))
+            }
+        }
+    }
 
     fun applyBudget(budget: com.example.domain.AtlasMemoryBudget) {
         currentMipMaxBytes = budget.mipCacheBytes.coerceAtLeast(2 * 1024 * 1024)

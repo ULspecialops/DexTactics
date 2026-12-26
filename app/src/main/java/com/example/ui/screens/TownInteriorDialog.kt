@@ -21,9 +21,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Assignment
+import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.Anchor
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocalHospital
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material3.Button
@@ -47,17 +50,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.HarborRouteInfo
 import com.example.domain.SessionWalletSnapshot
 import com.example.domain.TeamWithMembers
 import com.example.domain.TownGymBlueprint
 import com.example.domain.TtrpgPin
 import com.example.ui.theme.DarkInk
+import com.example.ui.theme.IbmPlexMonoFontFamily
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.ScannerCyan
 import com.example.ui.theme.SensorCrimson
@@ -68,15 +73,21 @@ import com.example.ui.theme.TacticalEmerald
 import com.example.ui.theme.TacticalPanel
 import com.example.ui.theme.TacticalSurface
 
-private data class TownShopItem(val name: String, val price: Int, val effect: String)
+private data class TownShopItem(
+    val name: String,
+    val price: Int,
+    val effect: String,
+    val icon: ImageVector,
+    val accent: @Composable () -> Color
+)
 
 private val MART_ITEMS = listOf(
-    TownShopItem("Poke Ball", 200, "Standard capture sphere"),
-    TownShopItem("Great Ball", 600, "1.5× capture rate"),
-    TownShopItem("Super Potion", 700, "Restores 60 HP"),
-    TownShopItem("Revive", 2000, "Revives fainted ally (50% HP)"),
-    TownShopItem("Escape Rope", 550, "Fast exit from dungeons"),
-    TownShopItem("Travel Rations", 300, "+2 overworld march rations")
+    TownShopItem("Poke Ball", 200, "Standard capture sphere", Icons.Rounded.Adjust) { SensorCrimson },
+    TownShopItem("Great Ball", 600, "1.5× capture rate", Icons.Rounded.Adjust) { ScannerCyan },
+    TownShopItem("Super Potion", 700, "Restores 60 HP", Icons.Rounded.LocalHospital) { TacticalEmerald },
+    TownShopItem("Revive", 2000, "Revives fainted ally (50% HP)", Icons.Rounded.LocalHospital) { TacticalAmber },
+    TownShopItem("Escape Rope", 550, "Fast exit from dungeons", Icons.Rounded.Explore) { SlateMuted },
+    TownShopItem("Travel Rations", 300, "+2 overworld march rations", Icons.Rounded.Restaurant) { TacticalAmber }
 )
 
 /**
@@ -103,7 +114,8 @@ fun TownInteriorDialog(
     seasonalBargain: com.example.domain.TownDistrictEngine.SeasonalMartBargain? = null,
     rivalBlueprint: com.example.domain.TownDistrictEngine.RivalEncounterBlueprint? = null,
     onChallengeRival: ((com.example.domain.TownDistrictEngine.RivalEncounterBlueprint) -> Unit)? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    earnedBadgeIds: Set<String> = emptySet()
 ) {
     val view = LocalView.current
     var activeShop by remember { mutableStateOf(false) }
@@ -111,6 +123,16 @@ fun TownInteriorDialog(
     var showTeamHealPicker by remember { mutableStateOf(false) }
     var healFeedback by remember { mutableStateOf<String?>(null) }
     var rumorIndex by remember { mutableIntStateOf(0) }
+    val badgeEarned = gymBlueprint.badgeId in earnedBadgeIds
+    val primaryTeamHpFraction = remember(teams) {
+        val members = teams.firstOrNull()?.members.orEmpty()
+        if (members.isEmpty()) null
+        else {
+            val totalMax = members.sumOf { it.calculatedStats.hp.coerceAtLeast(1) }.coerceAtLeast(1)
+            val totalCur = members.sumOf { it.clampedCurrentHp }
+            (totalCur.toFloat() / totalMax.toFloat()).coerceIn(0f, 1f)
+        }
+    }
     val rumors = remember(pin.id, gymBlueprint.leaderName) {
         listOf(
             "Locals whisper that ${gymBlueprint.leaderName} favors ${gymBlueprint.specialtyType.displayName}-type tactics at the ${pin.title} Gym.",
@@ -124,10 +146,10 @@ fun TownInteriorDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.94f)
                 .clip(RoundedCornerShape(4.dp))
                 .border(2.dp, TacticalBorder, RoundedCornerShape(4.dp)),
             color = TacticalSurface
@@ -151,12 +173,12 @@ fun TownInteriorDialog(
                             "$regionName · Town District · ${if (wallet.gmInfiniteMoney) "GM ∞" else wallet.formattedBalance} · BAG ${wallet.totalBagItems}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TacticalAmber,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = IbmPlexMonoFontFamily
                         )
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.testTag("town_close_btn")
+                        modifier = Modifier.size(48.dp).testTag("town_close_btn")
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close town", tint = IceWhite)
                     }
@@ -270,6 +292,7 @@ fun TownInteriorDialog(
                                 subtitle = if (teams.isEmpty()) "No team saved" else "Heal ${teams.first().name.take(10)}",
                                 icon = Icons.Rounded.LocalHospital,
                                 accent = SensorCrimson,
+                                hpFraction = primaryTeamHpFraction,
                                 modifier = Modifier.weight(1f).testTag("town_center_btn"),
                                 onClick = {
                                     when {
@@ -321,7 +344,7 @@ fun TownInteriorDialog(
                                     "SELECT PARTY TO HEAL",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TacticalEmerald,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = IbmPlexMonoFontFamily,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Row(
@@ -362,7 +385,8 @@ fun TownInteriorDialog(
                                 title = "TOWN GYM",
                                 subtitle = "${gymBlueprint.leaderName} · ${gymBlueprint.specialtyType.displayName} · ${gymBlueprint.roster.size} mon",
                                 icon = Icons.Rounded.Shield,
-                                accent = TacticalAmber,
+                                accent = if (badgeEarned) TacticalEmerald else TacticalAmber,
+                                badgeLabel = if (badgeEarned) "BADGE EARNED" else null,
                                 modifier = Modifier.weight(1f).testTag("town_gym_btn"),
                                 onClick = {
                                     onChallengeGym(gymBlueprint)
@@ -403,7 +427,7 @@ fun TownInteriorDialog(
                             Text(
                                 text = "+$${gymBlueprint.prizeDollars}",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = IbmPlexMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = TacticalAmber
                             )
@@ -417,7 +441,7 @@ fun TownInteriorDialog(
                                     "LIVE FERRY ROUTES",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TacticalEmerald,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = IbmPlexMonoFontFamily,
                                     fontWeight = FontWeight.Bold
                                 )
                                 if (harborRoutes.isEmpty()) {
@@ -446,7 +470,7 @@ fun TownInteriorDialog(
                                                 Text(route.destinationName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = IceWhite)
                                                 Text(route.voyageLabel, style = MaterialTheme.typography.labelSmall, color = SlateMuted)
                                             }
-                                            Text("SAIL", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = TacticalEmerald)
+                                            Text("SAIL", fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold, color = TacticalEmerald)
                                         }
                                     }
                                 }
@@ -460,7 +484,7 @@ fun TownInteriorDialog(
                                 "MART CATALOG (PERSISTENT BAG)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ScannerCyan,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = IbmPlexMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
@@ -480,7 +504,7 @@ fun TownInteriorDialog(
                                         ) {
                                             Text(
                                                 if (wallet.gmInfiniteMoney) "GM ∞ ON" else "GM ∞",
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = IbmPlexMonoFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 color = TacticalAmber
                                             )
@@ -493,7 +517,7 @@ fun TownInteriorDialog(
                                                 shape = RoundedCornerShape(3.dp),
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text(lbl, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = TacticalEmerald)
+                                                Text(lbl, fontFamily = IbmPlexMonoFontFamily, fontWeight = FontWeight.Bold, color = TacticalEmerald)
                                             }
                                         }
                                     }
@@ -510,8 +534,19 @@ fun TownInteriorDialog(
                                         .background(TacticalPanel)
                                         .border(1.dp, TacticalBorder, RoundedCornerShape(3.dp))
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val accent = item.accent()
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .background(accent.copy(alpha = 0.16f), RoundedCornerShape(3.dp))
+                                            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                                    ) {
+                                        Icon(item.icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = if (ownedQty > 0) "${item.name}  ×$ownedQty" else item.name,
@@ -520,6 +555,32 @@ fun TownInteriorDialog(
                                             color = IceWhite
                                         )
                                         Text(item.effect, style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            var bought = 0
+                                            repeat(5) {
+                                                if (onPurchaseItem(item.name, item.price)) bought++
+                                                else return@repeat
+                                            }
+                                            if (bought > 0) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                onShowMessage("Bought ${bought}× ${item.name}!")
+                                            } else {
+                                                onShowMessage("Not enough PokéDollars for ${item.name}.")
+                                            }
+                                        },
+                                        enabled = wallet.canAfford(item.price * 5),
+                                        shape = RoundedCornerShape(3.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("mart_buy5_${item.name.lowercase().replace(" ", "_")}")
+                                    ) {
+                                        Text(
+                                            "×5",
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = IbmPlexMonoFontFamily,
+                                            fontSize = 11.sp,
+                                            color = if (wallet.canAfford(item.price * 5)) ScannerCyan else SlateMuted
+                                        )
                                     }
                                     Button(
                                         onClick = {
@@ -536,9 +597,9 @@ fun TownInteriorDialog(
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("mart_buy_${item.name.lowercase().replace(" ", "_")}")
                                     ) {
                                         Text(
-                                            if (wallet.gmInfiniteMoney) "FREE (∞)" else "$${item.price}",
+                                            if (wallet.gmInfiniteMoney) "FREE" else "$${item.price}",
                                             fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
+                                            fontFamily = IbmPlexMonoFontFamily
                                         )
                                     }
                                 }
@@ -564,7 +625,7 @@ fun TownInteriorDialog(
                                     "LOCAL BOARD & RUMORS",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TacticalAmber,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = IbmPlexMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -581,7 +642,7 @@ fun TownInteriorDialog(
                                         "NEXT",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ScannerCyan,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = IbmPlexMonoFontFamily,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -603,22 +664,77 @@ private fun DistrictTileButton(
     icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
+    badgeLabel: String? = null,
+    hpFraction: Float? = null,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = 72.dp)
+            .heightIn(min = 76.dp)
             .clip(RoundedCornerShape(3.dp))
             .background(TacticalPanel)
             .border(1.5.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(3.dp))
             .clickable(onClick = onClick)
             .padding(12.dp)
     ) {
-        Column(horizontalAlignment = Alignment.Start) {
-            Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
+        Column(horizontalAlignment = Alignment.Start, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
+                if (badgeLabel != null) {
+                    Text(
+                        text = badgeLabel,
+                        fontFamily = IbmPlexMonoFontFamily,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DarkInk,
+                        modifier = Modifier
+                            .background(TacticalEmerald, RoundedCornerShape(2.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Spacer(Modifier.height(6.dp))
-            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = IceWhite, fontFamily = FontFamily.Monospace)
+            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = IceWhite, fontFamily = IbmPlexMonoFontFamily)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = SlateMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (hpFraction != null) {
+                Spacer(Modifier.height(5.dp))
+                val barCol = when {
+                    hpFraction > 0.5f -> TacticalEmerald
+                    hpFraction > 0.25f -> TacticalAmber
+                    else -> SensorCrimson
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .background(TacticalSurface, RoundedCornerShape(2.dp))
+                            .border(0.5.dp, TacticalBorder, RoundedCornerShape(2.dp))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(hpFraction)
+                                .height(5.dp)
+                                .background(barCol, RoundedCornerShape(2.dp))
+                        )
+                    }
+                    Text(
+                        text = "${(hpFraction * 100).toInt()}%",
+                        fontFamily = IbmPlexMonoFontFamily,
+                        fontSize = 9.sp,
+                        color = barCol,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

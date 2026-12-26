@@ -1,9 +1,12 @@
 package com.example.domain
 
+import java.util.PriorityQueue
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Pure Kotlin deterministic living-world simulation for the DexTactics World Atlas:
@@ -164,14 +167,21 @@ data class MassOutbreak(
 
 object WorldSimulationEngine {
 
-    /** Picks deterministic regional weather biased by climate preset and clock block (changes every 3 hours). */
+    /** Picks deterministic regional weather biased by climate preset, globe fronts, and clock block (every 3 hours). */
     fun weatherForRegion(
         region: TtrpgRegion,
         clockHour: Int,
         dayCount: Int,
-        locked: RegionWeather? = null
+        locked: RegionWeather? = null,
+        activeFronts: List<WeatherFront>? = null,
+        regionLonLat: Pair<Float, Float>? = null
     ): RegionWeather {
         if (locked != null) return locked
+        if (activeFronts != null && regionLonLat != null) {
+            WorldFrontsAndFactionsEngine.weatherAt(regionLonLat.first, regionLonLat.second, activeFronts)?.let {
+                return it.kind.regionWeather
+            }
+        }
         val slot = (dayCount * 8) + (((clockHour % 24) + 24) % 24) / 3
         val rng = BattleRngState(region.seed xor (slot.toLong() * 0x7F4A7C159E37L))
         val (roll, _) = rng.nextInt(100)
@@ -256,7 +266,7 @@ object WorldSimulationEngine {
         return result
     }
 
-    /** Generates ferries sailing smoothly between Harbor Ports inside a single region. */
+    /** Generates ferries sailing smoothly along cached water-only A* lanes between Harbor Ports. */
     fun computeRegionFerries(
         region: TtrpgRegion,
         pins: List<TtrpgPin>,
@@ -270,16 +280,19 @@ object WorldSimulationEngine {
             for (i in 0 until ports.size - 1) {
                 val p1 = ports[i]
                 val p2 = ports[i + 1]
+                val path = getOrBuildFerryPath(region, p1, p2)
                 val cycle = ((clockHour * 0.1f) + animPhase + i * 0.41f) % 2f
                 val forward = cycle <= 1f
                 val t = if (forward) cycle else (2f - cycle)
+                val (cx, cy, rawHeading) = samplePolyline(path, t)
+                val heading = if (forward) rawHeading else {
+                    val rev = rawHeading + 180f
+                    if (rev > 180f) rev - 360f else rev
+                }
                 val sx = (if (forward) p1.tileX else p2.tileX) + 0.5f
                 val sy = (if (forward) p1.tileY else p2.tileY) + 0.5f
                 val ex = (if (forward) p2.tileX else p1.tileX) + 0.5f
                 val ey = (if (forward) p2.tileY else p1.tileY) + 0.5f
-                val cx = sx + (ex - sx) * t
-                val cy = sy + (ey - sy) * t
-                val heading = (atan2((ey - sy).toDouble(), (ex - sx).toDouble()) * 180.0 / PI).toFloat()
                 vessels += FerryVessel(
                     id = "ferry_${region.id}_$i",
                     label = "SS ${region.name.take(8)} ${i + 1}",
@@ -325,9 +338,170 @@ object WorldSimulationEngine {
 
     private val waypointLock = Any()
     private val waypointCache = LinkedHashMap<String, List<Pair<Float, Float>>>(16, 0.75f, true)
+    private val ferryPathLock = Any()
+    private val ferryPathCache = LinkedHashMap<String, List<Pair<Float, Float>>>(16, 0.75f, true)
+
+    private val FERRY_DX = intArrayOf(1, -1, 0, 0)
+    private val FERRY_DY = intArrayOf(0, 0, 1, -1)
 
     fun clearRoamerCache() {
         synchronized(waypointLock) { waypointCache.clear() }
+        synchronized(ferryPathLock) { ferryPathCache.clear() }
+    }
+
+    private fun isNavigableWater(region: TtrpgRegion, x: Int, y: Int): Boolean {
+        val b = region.biomeAt(x, y)
+        return b.isWater || b == TtrpgBiome.HARBOR_PIER || region.roadAt(x, y) == 2
+    }
+
+    private fun findNearestWaterTile(region: TtrpgRegion, tx: Int, ty: Int): Pair<Int, Int>? {
+        if (isNavigableWater(region, tx, ty)) return tx to ty
+        for (r in 1..2) {
+            for (dy in -r..r) {
+                for (dx in -r..r) {
+                    val nx = tx + dx
+                    val ny = ty + dy
+                    if (region.inBounds(nx, ny) && isNavigableWater(region, nx, ny)) {
+                        return nx to ny
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun getOrBuildFerryPath(
+        region: TtrpgRegion,
+        p1: TtrpgPin,
+        p2: TtrpgPin
+    ): List<Pair<Float, Float>> {
+        val key = "${region.id}_${region.seed}_${p1.tileX}_${p1.tileY}_${p2.tileX}_${p2.tileY}"
+        synchronized(ferryPathLock) {
+            ferryPathCache[key]?.let { return it }
+        }
+        val direct = listOf(
+            (p1.tileX + 0.5f) to (p1.tileY + 0.5f),
+            (p2.tileX + 0.5f) to (p2.tileY + 0.5f)
+        )
+        val start = findNearestWaterTile(region, p1.tileX, p1.tileY)
+        val goal = findNearestWaterTile(region, p2.tileX, p2.tileY)
+        val path = if (start != null && goal != null && start != goal) {
+            findWaterAStarPath(region, start.first, start.second, goal.first, goal.second, p1, p2) ?: direct
+        } else {
+            direct
+        }
+        synchronized(ferryPathLock) {
+            ferryPathCache[key] = path
+            while (ferryPathCache.size > 32) {
+                ferryPathCache.remove(ferryPathCache.entries.iterator().next().key)
+            }
+        }
+        return path
+    }
+
+    private fun findWaterAStarPath(
+        region: TtrpgRegion,
+        startX: Int,
+        startY: Int,
+        goalX: Int,
+        goalY: Int,
+        p1: TtrpgPin,
+        p2: TtrpgPin
+    ): List<Pair<Float, Float>>? {
+        val w = region.width
+        val total = w * region.height
+        val gScore = FloatArray(total) { Float.POSITIVE_INFINITY }
+        val cameFrom = IntArray(total) { -1 }
+        val closed = BooleanArray(total)
+        val startIdx = region.index(startX, startY)
+        val goalIdx = region.index(goalX, goalY)
+        gScore[startIdx] = 0f
+
+        val open = PriorityQueue<Long>(11, compareBy { it ushr 32 })
+        fun pack(f: Float, idx: Int): Long {
+            val fi = (f * 256f).toInt().coerceIn(0, 0x7FFF_FFFF)
+            return (fi.toLong() shl 32) or (idx.toLong() and 0xFFFFFFFFL)
+        }
+        open.add(pack((abs(goalX - startX) + abs(goalY - startY)).toFloat(), startIdx))
+
+        var iterations = 0
+        val maxIterations = 2500
+        var found = false
+        while (open.isNotEmpty() && iterations++ < maxIterations) {
+            val curPacked = open.poll() ?: break
+            val curIdx = (curPacked and 0xFFFFFFFFL).toInt()
+            if (curIdx == goalIdx) { found = true; break }
+            if (closed[curIdx]) continue
+            closed[curIdx] = true
+
+            val cx = curIdx % w
+            val cy = curIdx / w
+            for (d in 0..3) {
+                val nx = cx + FERRY_DX[d]
+                val ny = cy + FERRY_DY[d]
+                if (!region.inBounds(nx, ny)) continue
+                val nIdx = region.index(nx, ny)
+                if (closed[nIdx]) continue
+                if (nIdx != goalIdx && !isNavigableWater(region, nx, ny)) continue
+                val stepCost = if (region.biomeAt(nx, ny) == TtrpgBiome.DEEP_OCEAN) 1.0f else 1.15f
+                val tentativeG = gScore[curIdx] + stepCost
+                if (tentativeG < gScore[nIdx]) {
+                    cameFrom[nIdx] = curIdx
+                    gScore[nIdx] = tentativeG
+                    val h = (abs(goalX - nx) + abs(goalY - ny)).toFloat()
+                    open.add(pack(tentativeG + h, nIdx))
+                }
+            }
+        }
+        if (!found) return null
+
+        val reversed = ArrayList<Pair<Float, Float>>()
+        reversed.add((p2.tileX + 0.5f) to (p2.tileY + 0.5f))
+        var cur = goalIdx
+        while (cur != -1) {
+            reversed.add(((cur % w) + 0.5f) to ((cur / w) + 0.5f))
+            cur = cameFrom[cur]
+        }
+        reversed.add((p1.tileX + 0.5f) to (p1.tileY + 0.5f))
+        return reversed.asReversed()
+    }
+
+    private fun samplePolyline(pts: List<Pair<Float, Float>>, tRaw: Float): Triple<Float, Float, Float> {
+        if (pts.isEmpty()) return Triple(0.5f, 0.5f, 0f)
+        if (pts.size == 1) return Triple(pts[0].first, pts[0].second, 0f)
+        val t = tRaw.coerceIn(0f, 1f)
+        if (pts.size == 2) {
+            val a = pts[0]
+            val b = pts[1]
+            val dx = b.first - a.first
+            val dy = b.second - a.second
+            val h = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+            return Triple(a.first + dx * t, a.second + dy * t, h)
+        }
+        var totalLen = 0f
+        for (i in 0 until pts.size - 1) {
+            val dx = pts[i + 1].first - pts[i].first
+            val dy = pts[i + 1].second - pts[i].second
+            totalLen += sqrt(dx * dx + dy * dy)
+        }
+        if (totalLen <= 0.0001f) return Triple(pts[0].first, pts[0].second, 0f)
+        val target = t * totalLen
+        var acc = 0f
+        for (i in 0 until pts.size - 1) {
+            val a = pts[i]
+            val b = pts[i + 1]
+            val dx = b.first - a.first
+            val dy = b.second - a.second
+            val segLen = sqrt(dx * dx + dy * dy)
+            if (acc + segLen >= target || i == pts.size - 2) {
+                val localT = if (segLen > 0.0001f) ((target - acc) / segLen).coerceIn(0f, 1f) else 0f
+                val h = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+                return Triple(a.first + dx * localT, a.second + dy * localT, h)
+            }
+            acc += segLen
+        }
+        val last = pts.last()
+        return Triple(last.first, last.second, 0f)
     }
 
     /** Authentic per-species domain, speed, and weather/time affinity table. */
@@ -496,6 +670,7 @@ object WorldSimulationEngine {
         val pinnedRoamerIds = world.pins
             .asSequence()
             .filter { it.regionId == region.id && it.category == TtrpgPinCategory.ROAMING && it.linkedPokemonIds.isNotEmpty() }
+            .sortedByDescending { it.id.startsWith("pan_") || it.note.contains(LegendaryPantheonEngine.SET_TAG_PREFIX) }
             .map { it.linkedPokemonIds.first() }
             .distinct()
             .toList()
@@ -513,7 +688,7 @@ object WorldSimulationEngine {
         }
         val activeRoster = if (pinnedSpecies.isNotEmpty()) pinnedSpecies else roamerPool
         val count = if (pinnedSpecies.isNotEmpty()) {
-            pinnedSpecies.size.coerceAtMost(4)
+            pinnedSpecies.size.coerceAtMost(8)
         } else {
             when {
                 region.width >= 72 -> 3
@@ -541,8 +716,8 @@ object WorldSimulationEngine {
 
             val weatherActive = activeWeather in profile.preferredWeathers
             val timeActive = tod in profile.preferredTimes
-            val effectiveSpeed = profile.speedMultiplier * (if (weatherActive) 1.25f else 1f) * (if (timeActive) 1.12f else 1f)
-            val baseU = (clockHour * 0.045f * effectiveSpeed) + (animPhase * 0.5f * effectiveSpeed) + i * 0.31f
+            // Keep cumulative path phase keyed to intrinsic speedMultiplier so weather/TOD transitions never teleport roamers.
+            val baseU = (clockHour * 0.045f * profile.speedMultiplier) + (animPhase * 0.5f * profile.speedMultiplier) + i * 0.31f
             val (cx, cy) = sampleClosedPath(waypoints, baseU)
             val trail = (1..6).map { step -> sampleClosedPath(waypoints, baseU - step * 0.022f) }
 
@@ -600,13 +775,14 @@ object WorldSimulationEngine {
         )
     }.sortedByDescending { it.isPeak }
 
-    /** Generates 2–3 rotating Mass Outbreaks per region every 6 in-game hours. */
+    /** Generates 2–3 rotating Mass Outbreaks per region every 6 in-game hours (reusing ecologyMap when supplied). */
     fun computeOutbreaks(
         world: TtrpgWorld,
         region: TtrpgRegion,
         clockHour: Int,
         dayCount: Int,
-        allPokemon: List<PokemonSummary>
+        allPokemon: List<PokemonSummary>,
+        ecologyMap: RegionEcologyMap? = null
     ): List<MassOutbreak> {
         val block = (dayCount * 4) + (((clockHour % 24) + 24) % 24) / 6
         val remaining = 6 - ((((clockHour % 24) + 24) % 24) % 6)
@@ -620,19 +796,31 @@ object WorldSimulationEngine {
             val (ty, n2) = rng.nextInt(region.height.coerceAtLeast(1))
             rng = n2
             val biome = region.biomeAt(tx, ty)
-            if (biome.isWater && biome != TtrpgBiome.FRESHWATER_LAKE) continue
             if (biome == TtrpgBiome.URBAN_METRO || biome == TtrpgBiome.HARBOR_PIER) continue
-            if (outbreaks.any { kotlin.math.abs(it.tileX - tx) + kotlin.math.abs(it.tileY - ty) < 8 }) continue
+            if (outbreaks.any { abs(it.tileX - tx) + abs(it.tileY - ty) < 8 }) continue
 
-            val table = PokemonEcologyEngine.buildEncounterTable(
-                allPokemon = allPokemon,
-                biome = biome,
-                regionMinLevel = region.minLevel,
-                regionMaxLevel = region.maxLevel,
-                tileDifficulty = 0.55f,
-                allowedGens = world.allowedGenerations,
-                seed = region.seed xor (tx * 7919L) xor (ty * 6271L) xor block.toLong()
-            )
+            val zone = ecologyMap?.zoneAt(tx, ty)
+            val table = if (zone != null) {
+                PokemonEcologyEngine.buildZoneEncounterTable(
+                    zone = zone,
+                    borderNeighbor = ecologyMap.compatibleBorderNeighbor(tx, ty),
+                    regionMinLevel = region.minLevel,
+                    regionMaxLevel = region.maxLevel,
+                    tileDifficulty = zone.microClimate?.difficultyFromTown ?: 0.55f,
+                    timeOfDay = TimeOfDay.fromHour(clockHour),
+                    profileCache = ecologyMap.profileCache.ifEmpty { null }
+                )
+            } else {
+                PokemonEcologyEngine.buildEncounterTable(
+                    allPokemon = allPokemon,
+                    biome = biome,
+                    regionMinLevel = region.minLevel,
+                    regionMaxLevel = region.maxLevel,
+                    tileDifficulty = 0.55f,
+                    allowedGens = world.allowedGenerations,
+                    seed = region.seed xor (tx * 7919L) xor (ty * 6271L) xor block.toLong()
+                )
+            }
             val featured = table.firstOrNull { it.rarityLabel != "Secret" } ?: table.firstOrNull() ?: continue
             val (shinyBoostRoll, n3) = rng.nextInt(2)
             rng = n3

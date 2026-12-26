@@ -401,6 +401,9 @@ fun RegionDirectorySheet(
         if (sortByLevel) world.regions.sortedBy { it.minLevel }
         else world.regions.sortedBy { it.name }
     }
+    val pinCountByRegion = remember(world.pins) {
+        world.pins.groupingBy { it.regionId }.eachCount()
+    }
 
     FieldSheet(
         title = "Region Directory",
@@ -450,7 +453,7 @@ fun RegionDirectorySheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(sorted, key = { it.id }, contentType = { "directory_region_row" }) { reg ->
-                    val pinCount = world.pins.count { it.regionId == reg.id }
+                    val pinCount = pinCountByRegion[reg.id] ?: 0
                     val symbol = when (reg.climate) {
                         RegionClimateBias.ALPINE -> "▲"
                         RegionClimateBias.TROPICAL -> "♣"

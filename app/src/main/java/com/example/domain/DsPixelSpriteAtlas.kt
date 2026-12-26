@@ -321,7 +321,7 @@ object DsPixelSpriteAtlas {
         ".ORRRRRRRRRRRRO.",
         "ORRRRWWWWWWrrrRO",
         "OrrrrWWOOWWrrrRO",
-        "OOOOOOOOOOOOOOoO".replace('o', 'O'),
+        "OOOOOOOOOOOOOOOO",
         "OWWWWWWWWWWWWWWO",
         "OWGGOORRRROOGGWO",
         "OWGGOOWWWWOOGGWO",

@@ -1,7 +1,5 @@
 package com.example.domain
 
-import kotlin.math.hypot
-
 /**
  * Pure Kotlin (zero Android imports) Canonical Legendary & Mythical Set Engine.
  *
@@ -423,6 +421,17 @@ object LegendaryPantheonEngine {
         for (myth in mythicals) put(myth.speciesId, myth)
     }
 
+    private val mythicalSetDefById: Map<String, LegendarySetDef> = mythicals.associate { myth ->
+        val sid = "myth_${myth.speciesId}"
+        sid to LegendarySetDef(
+            id = sid,
+            displayName = "${myth.name} Myth",
+            generation = PokemonEcologyEngine.generationOf(myth.speciesId).coerceAtLeast(1),
+            members = emptyList(),
+            master = myth
+        )
+    }
+
     fun setForSpecies(speciesId: Int): LegendarySetDef? = setBySpeciesId[speciesId]
     fun memberDef(speciesId: Int): LegendaryMemberDef? = memberBySpeciesId[speciesId]
     fun setById(setId: String): LegendarySetDef? = setById[setId]
@@ -504,20 +513,29 @@ object LegendaryPantheonEngine {
                     member.speciesId,
                     allPokemon.firstOrNull { it.id == member.speciesId }?.displayName ?: member.name
                 )
+                val isSealedMythMember = member.role == LegendaryRole.MYTHICAL_SEALED
+                val mythKey = "myth_${member.speciesId}"
+                val isMythUnlocked = mythKey in unlockedSetIds || set.id in unlockedSetIds
                 val cat = if (member.role == LegendaryRole.ROAMING) TtrpgPinCategory.ROAMING else TtrpgPinCategory.SHRINE
-                val title = if (cat == TtrpgPinCategory.ROAMING) {
-                    "$display Sighting"
-                } else {
-                    WorldNamingEngine.shrine(targetRegion.namingCulture, usedNames, rng).let { (n, nextR) ->
+                val title = when {
+                    cat == TtrpgPinCategory.ROAMING -> "$display Sighting"
+                    isSealedMythMember && !isMythUnlocked -> "Sealed Myth ($display)"
+                    else -> WorldNamingEngine.shrine(targetRegion.namingCulture, usedNames, rng).let { (n, nextR) ->
                         rng = nextR; usedNames += n; n
                     }
                 }
-                val lv = if (cat == TtrpgPinCategory.ROAMING) {
-                    ((targetRegion.minLevel + targetRegion.maxLevel) / 2 + 10).coerceIn(45, 78)
-                } else {
-                    (targetRegion.maxLevel + 6).coerceIn(50, 85)
+                val lv = when {
+                    cat == TtrpgPinCategory.ROAMING -> ((targetRegion.minLevel + targetRegion.maxLevel) / 2 + 10).coerceIn(45, 78)
+                    isSealedMythMember -> (targetRegion.maxLevel + 10).coerceIn(55, 88)
+                    else -> (targetRegion.maxLevel + 6).coerceIn(50, 85)
                 }
                 val biome = targetRegion.biomeAt(coord.first, coord.second)
+                val note = if (isSealedMythMember) {
+                    val sealTag = if (isMythUnlocked) "" else "$SEALED_MASTER_TAG_PREFIX$mythKey] "
+                    "$SET_TAG_PREFIX${set.id}] $sealTag${set.displayName} — $display (${member.epithet}) near ${biome.displayName}. Unlocks via Quest Board seal."
+                } else {
+                    "$SET_TAG_PREFIX${set.id}] ${set.displayName} — $display (${member.epithet}) near ${biome.displayName}. Complete the full set to awaken ${set.master?.name ?: "its secret"}."
+                }
                 placedPins.add(
                     TtrpgPin(
                         id = "pan_${targetRegion.id}_${set.id}_${member.speciesId}_${seq++}",
@@ -529,8 +547,8 @@ object LegendaryPantheonEngine {
                         specialtyType = member.types.firstOrNull(),
                         recommendedLevel = lv,
                         linkedPokemonIds = listOf(member.speciesId),
-                        note = "$SET_TAG_PREFIX${set.id}] ${set.displayName} — $display (${member.epithet}) near ${biome.displayName}. Complete the full set to awaken ${set.master?.name ?: "its secret"}.",
-                        discovered = false
+                        note = note,
+                        discovered = if (isSealedMythMember) isMythUnlocked else false
                     )
                 )
             }
@@ -582,6 +600,16 @@ object LegendaryPantheonEngine {
                 myth.speciesId,
                 allPokemon.firstOrNull { it.id == myth.speciesId }?.displayName ?: myth.name
             )
+            val mythSetId = "myth_${myth.speciesId}"
+            val isMythUnlocked = mythSetId in unlockedSetIds
+            val mythTitle = if (isMythUnlocked) {
+                WorldNamingEngine.shrine(targetRegion.namingCulture, usedNames, rng).let { (n, nextR) ->
+                    rng = nextR; usedNames += n; n
+                }
+            } else {
+                "Sealed Myth ($mName)"
+            }
+            val mythSealTag = if (isMythUnlocked) "" else "$SEALED_MASTER_TAG_PREFIX$mythSetId] "
             placedPins.add(
                 TtrpgPin(
                     id = "pan_myth_${targetRegion.id}_${myth.speciesId}_${seq++}",
@@ -589,12 +617,12 @@ object LegendaryPantheonEngine {
                     tileX = coord.first,
                     tileY = coord.second,
                     category = TtrpgPinCategory.SHRINE,
-                    title = "Sealed Myth ($mName)",
+                    title = mythTitle,
                     specialtyType = myth.types.firstOrNull(),
                     recommendedLevel = (targetRegion.maxLevel + 10).coerceIn(55, 88),
                     linkedPokemonIds = listOf(myth.speciesId),
-                    note = "${SEALED_MASTER_TAG_PREFIX}myth_${myth.speciesId}] Mythical anomaly: $mName (${myth.epithet}). Unlocks via Quest Board seal.",
-                    discovered = false
+                    note = "$SET_TAG_PREFIX$mythSetId] ${mythSealTag}Mythical anomaly: $mName (${myth.epithet}). Unlocks via Quest Board seal.",
+                    discovered = isMythUnlocked
                 )
             )
         }
@@ -615,7 +643,8 @@ object LegendaryPantheonEngine {
 
         for ((rOrder, region) in regionOrder.withIndex()) {
             val existing = usedCoordsByRegion[region.id].orEmpty()
-            val minSpacing = (minOf(region.width, region.height) / 9.0).coerceAtLeast(4.0)
+            val minSpacing = (minOf(region.width, region.height) / 9).coerceAtLeast(4)
+            val minSpacingSq = minSpacing * minSpacing
             // Home region gets a mild cohesion bonus so sets stay together when biomes match!
             val homeBonus = if (rOrder == 0) 6 else 0
 
@@ -627,7 +656,7 @@ object LegendaryPantheonEngine {
                     val b = region.biomeAt(x, y)
                     val isUsableLandOrShore = !b.isWater || b == TtrpgBiome.FRESHWATER_LAKE
                     if (!isUsableLandOrShore && !member.requiresCoastOrOcean) continue
-                    val score = scoreTileForMember(region, x, y, b, member, existing, minSpacing) + homeBonus
+                    val score = scoreTileForMember(region, x, y, b, member, existing, minSpacingSq) + homeBonus
                     if (score > bestInRegionScore) {
                         bestInRegionScore = score
                         topSpots.clear()
@@ -655,7 +684,7 @@ object LegendaryPantheonEngine {
         biome: TtrpgBiome,
         member: LegendaryMemberDef,
         existing: List<Pair<Int, Int>>,
-        minSpacing: Double
+        minSpacingSq: Int
     ): Int {
         var score = 0
         if (biome in member.preferredBiomes) score += 28
@@ -671,7 +700,12 @@ object LegendaryPantheonEngine {
         if (biome == TtrpgBiome.MOUNTAIN_PEAK || biome == TtrpgBiome.SNOW_ALPINE) {
             score += (elev / 12).coerceAtMost(8)
         }
-        if (existing.any { (ex, ey) -> hypot((ex - x).toDouble(), (ey - y).toDouble()) < minSpacing }) {
+        if (existing.any { (ex, ey) ->
+                val dx = ex - x
+                val dy = ey - y
+                dx * dx + dy * dy < minSpacingSq
+            }
+        ) {
             score -= 22
         }
         if (biome.isWater && biome != TtrpgBiome.FRESHWATER_LAKE) score -= 10
@@ -708,6 +742,13 @@ object LegendaryPantheonEngine {
         return setBySpeciesId[spId]?.id
     }
 
+    fun extractSealedTagId(pin: TtrpgPin): String? {
+        val idx = pin.note.indexOf(SEALED_MASTER_TAG_PREFIX)
+        if (idx < 0) return null
+        val end = pin.note.indexOf(']', idx + SEALED_MASTER_TAG_PREFIX.length)
+        return if (end > idx) pin.note.substring(idx + SEALED_MASTER_TAG_PREFIX.length, end) else null
+    }
+
     /** Computes live completion status for every Pantheon set present in [world]. */
     fun buildPantheonSummaries(world: TtrpgWorld): List<PantheonSetSummary> {
         val unlocked = decodeUnlockedSetIds(world.gmNotes)
@@ -716,9 +757,10 @@ object LegendaryPantheonEngine {
             if (pin.category != TtrpgPinCategory.SHRINE && pin.category != TtrpgPinCategory.ROAMING) continue
             val spId = pin.linkedPokemonIds.firstOrNull() ?: continue
             val setId = extractSetId(pin) ?: continue
-            val def = setById[setId] ?: continue
+            val def = setById[setId] ?: mythicalSetDefById[setId] ?: continue
             val isMaster = def.master?.speciesId == spId
-            val isSealed = isPinSealedMaster(pin) && setId !in unlocked
+            val sealedTagId = extractSealedTagId(pin)
+            val isSealed = sealedTagId != null && sealedTagId !in unlocked && setId !in unlocked
             val mDef = memberBySpeciesId[spId]
             val role = mDef?.role ?: if (pin.category == TtrpgPinCategory.ROAMING) LegendaryRole.ROAMING else LegendaryRole.SHRINE
             val name = PokemonTaxonomy.curatedName(spId, mDef?.name)
@@ -739,11 +781,11 @@ object LegendaryPantheonEngine {
             )
         }
         return grouped.mapNotNull { (setId, list) ->
-            val def = setById[setId] ?: return@mapNotNull null
+            val def = setById[setId] ?: mythicalSetDefById[setId] ?: return@mapNotNull null
             val subs = list.filter { !it.isMaster }
             val master = list.firstOrNull { it.isMaster }
-            val discoveredCount = subs.count { it.discovered }
-            val masterUnlocked = setId in unlocked || (subs.isNotEmpty() && discoveredCount >= def.members.size)
+            val discoveredCount = subs.asSequence().filter { it.discovered }.map { it.speciesId }.distinct().count()
+            val masterUnlocked = setId in unlocked || (def.members.isNotEmpty() && discoveredCount >= def.members.size)
             PantheonSetSummary(
                 def = def,
                 placedMembers = subs,
@@ -766,9 +808,10 @@ object LegendaryPantheonEngine {
         shrineDensity: Int = 2
     ): PantheonRebuildResult {
         val preservedPins = world.pins.filter { pin ->
-            val isAutoLegendary = (pin.category == TtrpgPinCategory.SHRINE || pin.category == TtrpgPinCategory.ROAMING) &&
-                pin.linkedPokemonIds.isNotEmpty()
-            !isAutoLegendary
+            val isPantheonPin = pin.id.startsWith("pan_") ||
+                pin.note.contains(SET_TAG_PREFIX) ||
+                pin.note.contains(SEALED_MASTER_TAG_PREFIX)
+            !isPantheonPin
         }
         val unlocked = decodeUnlockedSetIds(world.gmNotes)
         val newSetPins = placeWorldPantheonSets(
@@ -776,7 +819,7 @@ object LegendaryPantheonEngine {
             existingPins = preservedPins,
             allowedGens = world.allowedGenerations,
             shrineDensity = shrineDensity,
-            seed = world.seed xor (world.updatedAt and 0xFFFFL),
+            seed = world.seed,
             allPokemon = allPokemon,
             unlockedSetIds = unlocked
         )
