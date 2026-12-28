@@ -298,6 +298,11 @@ fun AtlasScreen(
     onThrowWildBall: ((com.example.domain.RolledEncounter, com.example.domain.PokeBallType, String, String, Boolean, Boolean, (com.example.domain.WildCatchOutcome) -> Unit) -> Unit)? = null,
     ambientAudioEnabled: Boolean = false,
     onToggleAmbientAudio: () -> Unit = {},
+    audioSettings: com.example.domain.AudioMixerSettings? = null,
+    onUpdateAudio: (((com.example.domain.AudioMixerSettings) -> com.example.domain.AudioMixerSettings) -> Unit)? = null,
+    campaignDifficulty: com.example.domain.CampaignDifficulty = com.example.domain.CampaignDifficulty.STANDARD,
+    defeatedTrainerIds: Set<String> = emptySet(),
+    onMarkTrainerDefeated: (String) -> Unit = {},
     rivalArcStage: Int = 0,
     sfxEnabled: Boolean = true
 ) {
@@ -498,6 +503,11 @@ fun AtlasScreen(
                     onThrowWildBall = onThrowWildBall,
                     ambientAudioEnabled = ambientAudioEnabled,
                     onToggleAmbientAudio = onToggleAmbientAudio,
+                    audioSettings = audioSettings,
+                    onUpdateAudio = onUpdateAudio,
+                    campaignDifficulty = campaignDifficulty,
+                    defeatedTrainerIds = defeatedTrainerIds,
+                    onMarkTrainerDefeated = onMarkTrainerDefeated,
                     rivalArcStage = rivalArcStage,
                     sfxEnabled = sfxEnabled,
                     chromeCollapsed = atlasChromeCollapsed,
@@ -822,6 +832,11 @@ private fun RegionMapExplorer(
     onThrowWildBall: ((com.example.domain.RolledEncounter, com.example.domain.PokeBallType, String, String, Boolean, Boolean, (com.example.domain.WildCatchOutcome) -> Unit) -> Unit)? = null,
     ambientAudioEnabled: Boolean = false,
     onToggleAmbientAudio: () -> Unit = {},
+    audioSettings: com.example.domain.AudioMixerSettings? = null,
+    onUpdateAudio: (((com.example.domain.AudioMixerSettings) -> com.example.domain.AudioMixerSettings) -> Unit)? = null,
+    campaignDifficulty: com.example.domain.CampaignDifficulty = com.example.domain.CampaignDifficulty.STANDARD,
+    defeatedTrainerIds: Set<String> = emptySet(),
+    onMarkTrainerDefeated: (String) -> Unit = {},
     rivalArcStage: Int = 0,
     sfxEnabled: Boolean = true,
     chromeCollapsed: Boolean = false,
@@ -1057,14 +1072,15 @@ private fun RegionMapExplorer(
     ) {
         com.example.domain.AmbientAudioSynth.resolveProfile(
             biome = workingRegion.biomeAt(partyX, partyY),
-            isNight = clock.timeOfDay == TimeOfDay.NIGHT,
+            isNight = clock.timeOfDay == com.example.domain.TimeOfDay.NIGHT,
             isRaining = effectiveWeather == RegionWeather.RAIN || effectiveWeather == RegionWeather.STORM,
             isUnderground = activeLayer == AtlasMapLayer.UNDERGROUND
         )
     }
     com.example.ui.components.BindAmbientAudioLifecycle(
         enabled = ambientAudioEnabled,
-        profile = ambientProfile
+        profile = ambientProfile,
+        volume = audioSettings?.ambientVolume ?: 0.28f
     )
 
     // Connected Biome Habitat Zones (invalidated cleanly by paintRevision, activeSeason & pin edits)
@@ -2212,6 +2228,52 @@ private fun RegionMapExplorer(
                 )
             }
 
+            // Layer 3.58: Viewport-culled roaming wild Pokémon sprites & patrolling route trainers
+            if (activeLayer == AtlasMapLayer.SURFACE && scale >= 1.15f && !showPainter) {
+                val visibleEntities = remember(
+                    region.id,
+                    region.seed,
+                    regionPins.size,
+                    defeatedTrainerIds,
+                    campaignDifficulty,
+                    (scale * 4f).toInt(),
+                    clock.hour
+                ) {
+                    com.example.domain.AtlasEntityEngine.generateVisibleEntities(
+                        regionId = region.id,
+                        seed = region.seed,
+                        pins = regionPins,
+                        defeatedTrainerIds = defeatedTrainerIds,
+                        difficulty = campaignDifficulty,
+                        zoom = scale,
+                        tickBucket = clock.hour.toLong()
+                    )
+                }
+                com.example.ui.components.AtlasEntityOverlay(
+                    entities = visibleEntities,
+                    onTapWild = { wild ->
+                        onShowMessage("Wild ${wild.speciesName} (Lv.${wild.level})${if (wild.isShiny) " ✨ SHINY!" else ""} spotted!")
+                        onSendEncounterToArena(wild.speciesId, wild.level, effectiveWeather)
+                    },
+                    onTapTrainer = { tr ->
+                        if (tr.defeated) {
+                            onShowMessage("${tr.trainerClass} ${tr.name} already defeated.")
+                        } else {
+                            val slots = tr.rosterSpeciesIds.mapIndexed { idx, pid ->
+                                LeaderPokemonSlot(
+                                    pokemonId = pid,
+                                    displayName = allPokemon.firstOrNull { it.id == pid }?.displayName ?: "Pokémon #$pid",
+                                    level = (tr.scaledLevel - (idx % 2)).coerceIn(1, 100),
+                                    role = if (idx == 0) "Lead" else "Bench"
+                                )
+                            }
+                            onMarkTrainerDefeated(tr.trainerId)
+                            onChallengeLeader("${tr.trainerClass} ${tr.name}", slots, effectiveWeather)
+                        }
+                    }
+                )
+            }
+
             // Layer 3.6: Keyed Zoom-adaptive Pin Cluster Badges (computed in world/tile space, projected per frame)
             if (projectedClusters.isNotEmpty()) {
                 AtlasPinClusterOverlay(
@@ -3299,6 +3361,8 @@ private fun RegionMapExplorer(
             },
             onOpenPerfDialog = { showPerfDialog = true },
             onToggleAmbientAudio = onToggleAmbientAudio,
+            audioSettings = audioSettings,
+            onUpdateAudio = onUpdateAudio,
             onResetZoom = { scale = 1f; pan = Offset.Zero },
             onDismiss = { showLayersSheet = false }
         )

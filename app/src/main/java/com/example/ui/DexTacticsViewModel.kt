@@ -218,9 +218,21 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
     val sessionWallet: StateFlow<com.example.domain.SessionWalletSnapshot> = sessionWalletStore.state
     private val partyVitalsStore = com.example.data.PartyVitalsStore(application)
     val partyVitals: StateFlow<com.example.data.PartyVitalsSnapshot> = partyVitalsStore.state
+    private val campaignSettingsStore = com.example.data.CampaignSettingsStore(application)
+    val campaignSettings: StateFlow<com.example.domain.CampaignSettings> = campaignSettingsStore.state
     private val evolutionQueue = ArrayDeque<com.example.domain.PendingEvolutionPrompt>()
     private val _pendingEvolution = MutableStateFlow<com.example.domain.PendingEvolutionPrompt?>(null)
     val pendingEvolution: StateFlow<com.example.domain.PendingEvolutionPrompt?> = _pendingEvolution.asStateFlow()
+    private val moveLearnQueue = ArrayDeque<com.example.domain.PendingMoveLearnPrompt>()
+    private val _pendingMoveLearn = MutableStateFlow<com.example.domain.PendingMoveLearnPrompt?>(null)
+    val pendingMoveLearn: StateFlow<com.example.domain.PendingMoveLearnPrompt?> = _pendingMoveLearn.asStateFlow()
+    private val _postBattleSummaries = MutableStateFlow<List<com.example.ui.components.PostBattleMemberSummary>>(emptyList())
+    val postBattleSummaries: StateFlow<List<com.example.ui.components.PostBattleMemberSummary>> = _postBattleSummaries.asStateFlow()
+    private val _postBattleLoot = MutableStateFlow<List<String>>(emptyList())
+    val postBattleLoot: StateFlow<List<String>> = _postBattleLoot.asStateFlow()
+    private var pendingBackupJsonRaw: String? = null
+    private val _pendingBackupInspection = MutableStateFlow<com.example.domain.BackupInspectionSummary?>(null)
+    val pendingBackupInspection: StateFlow<com.example.domain.BackupInspectionSummary?> = _pendingBackupInspection.asStateFlow()
     private val _lastBattleOutcome = MutableStateFlow<com.example.domain.RecordedBattleOutcome?>(null)
     val lastBattleOutcome: StateFlow<com.example.domain.RecordedBattleOutcome?> = _lastBattleOutcome.asStateFlow()
     private val _sessionResultRecorded = MutableStateFlow<String?>(null)
@@ -229,6 +241,62 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setAmbientAudioEnabled(enabled: Boolean) {
         partyVitalsStore.setAmbientAudioEnabled(enabled)
+        campaignSettingsStore.updateAudio { it.copy(ambientEnabled = enabled) }
+    }
+
+    fun setCampaignDifficulty(difficulty: com.example.domain.CampaignDifficulty) {
+        campaignSettingsStore.setDifficulty(difficulty)
+        _snackbarMessage.value = "Difficulty set to ${difficulty.label}"
+    }
+
+    fun updateNuzlockeRules(transform: (com.example.domain.NuzlockeRules) -> com.example.domain.NuzlockeRules) {
+        campaignSettingsStore.updateNuzlockeRules(transform)
+    }
+
+    fun updateAudioMixer(transform: (com.example.domain.AudioMixerSettings) -> com.example.domain.AudioMixerSettings) {
+        campaignSettingsStore.updateAudio(transform)
+        val a = campaignSettingsStore.state.value.audio
+        partyVitalsStore.setAmbientAudioEnabled(a.ambientEnabled)
+        com.example.ui.components.AudioMixer.applyVolumes(a.ambientVolume, a.musicVolume, a.sfxVolume)
+    }
+
+    fun markAtlasTrainerDefeated(trainerId: String) {
+        campaignSettingsStore.markTrainerDefeated(trainerId)
+    }
+
+    fun moveTeamMember(teamId: Long, fromIndex: Int, toIndex: Int) {
+        val team = teams.value.firstOrNull { it.id == teamId } ?: return
+        val ordered = team.members.sortedBy { it.slotOrder }.toMutableList()
+        if (fromIndex !in ordered.indices || toIndex !in ordered.indices || fromIndex == toIndex) return
+        val moved = ordered.removeAt(fromIndex)
+        ordered.add(toIndex, moved)
+        viewModelScope.launch {
+            repository.reorderTeamMembers(teamId, ordered)
+        }
+    }
+
+    fun tryUseEvolutionItem(member: TeamMemberModel, itemId: String) {
+        val rule = com.example.domain.EvolutionAndMoveLearnEngine.findItemEvolution(member.pokemonId, itemId)
+        if (rule == null) {
+            _snackbarMessage.value = "That item has no effect on ${member.speciesName}."
+            return
+        }
+        val evolvedBase = com.example.domain.XpAndEvolutionEngine.estimateEvolvedBaseStats(member.baseStats)
+        val oldStats = MainlineMechanics.calculateStats(member.baseStats, member.ivs, member.evs, member.level, member.nature, member.pokemonId)
+        val newStats = MainlineMechanics.calculateStats(evolvedBase, member.ivs, member.evs, member.level, member.nature, rule.toSpeciesId)
+        _pendingEvolution.value = com.example.domain.PendingEvolutionPrompt(
+            teamId = member.teamId,
+            memberId = member.id,
+            nickname = member.nickname,
+            level = member.level,
+            fromSpeciesId = member.pokemonId,
+            fromSpeciesName = member.speciesName,
+            toSpeciesId = rule.toSpeciesId,
+            toSpeciesName = rule.toName,
+            targetTypes = rule.targetTypes,
+            oldStats = oldStats,
+            newStats = newStats
+        )
     }
 
     private val _darkTheme = MutableStateFlow(syncPrefs.getBoolean(KEY_DARK_THEME, false))
@@ -514,6 +582,34 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
             if (st == com.example.domain.LivingDexStatus.UNSEEN) null
             else com.example.domain.BackupLivingDexEntry(id, st)
         }
+        val pv = partyVitalsStore.state.value
+        val vitalsSnap = com.example.domain.BackupPartyVitalsSnapshot(
+            memberMovePp = pv.memberMovePp,
+            memberXp = pv.memberXp,
+            dismissedEvoLevels = pv.dismissedEvoLevels,
+            claimedBossRewards = pv.claimedBossRewards,
+            rivalArcStages = pv.rivalArcStages
+        )
+        val chronicleRecords = worldChronicle.value.map { c ->
+            com.example.domain.BackupChronicleRecord(
+                id = c.id.toString(),
+                regionId = c.regionId,
+                title = c.title,
+                body = c.detail,
+                tag = c.kind.name,
+                createdAt = c.createdAt
+            )
+        }
+        val factionRecords = factions.value.map { f ->
+            com.example.domain.BackupFactionRecord(
+                id = f.id,
+                regionId = f.worldId,
+                name = f.name,
+                reputation = f.strength,
+                standing = f.relation,
+                notes = f.ethos
+            )
+        }
         return BackupCodec.exportBackup(
             teams = teams.value,
             replays = battleReplays.value,
@@ -522,8 +618,35 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
             leagueNodes = gymLeagueNodes.value,
             pcBox = pcBoxEntries.value,
             nuzlockeRuns = nuzlockeRuns.value,
-            nuzlockeEncounters = nuzlockeEncounters.value
+            nuzlockeEncounters = nuzlockeEncounters.value,
+            partyVitals = vitalsSnap,
+            campaignSettings = campaignSettingsStore.state.value,
+            chronicle = chronicleRecords,
+            factions = factionRecords
         )
+    }
+
+    fun inspectBackupJson(json: String) {
+        BackupCodec.inspectBackup(json)
+            .onSuccess { summary ->
+                pendingBackupJsonRaw = json
+                _pendingBackupInspection.value = summary
+            }
+            .onFailure {
+                _snackbarMessage.value = "Backup preview failed: invalid JSON"
+            }
+    }
+
+    fun confirmPendingBackupRestore() {
+        val raw = pendingBackupJsonRaw ?: return
+        pendingBackupJsonRaw = null
+        _pendingBackupInspection.value = null
+        importBackupJson(raw)
+    }
+
+    fun dismissBackupPreview() {
+        pendingBackupJsonRaw = null
+        _pendingBackupInspection.value = null
     }
 
     fun importBackupJson(json: String) {
@@ -577,12 +700,74 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                     payload.nuzlockeEncounters.forEach { e ->
                         repository.saveNuzlockeEncounter(e.copy(id = 0L))
                     }
+                    payload.partyVitals?.let { pv ->
+                        partyVitalsStore.replaceAll(
+                            com.example.data.PartyVitalsSnapshot(
+                                memberMovePp = pv.memberMovePp,
+                                memberXp = pv.memberXp,
+                                dismissedEvoLevels = pv.dismissedEvoLevels,
+                                claimedBossRewards = pv.claimedBossRewards,
+                                rivalArcStages = pv.rivalArcStages,
+                                ambientAudioEnabled = payload.campaignSettings?.audio?.ambientEnabled
+                                    ?: partyVitalsStore.state.value.ambientAudioEnabled
+                            )
+                        )
+                    }
+                    payload.campaignSettings?.let { cs ->
+                        campaignSettingsStore.replaceAll(cs)
+                        com.example.ui.components.AudioMixer.applyVolumes(
+                            cs.audio.ambientVolume,
+                            cs.audio.musicVolume,
+                            cs.audio.sfxVolume
+                        )
+                    }
+                    payload.regionTokens.forEach { tk ->
+                        val decoded = com.example.domain.AtlasTeamTokenCodec.decode(tk.encodedTokens)
+                        com.example.data.AtlasTokensStore.saveTokens(getApplication(), tk.regionId, decoded)
+                        tk.selectedTeamId?.let { sel ->
+                            com.example.data.AtlasTokensStore.saveSelectedTeamId(getApplication(), tk.regionId, sel)
+                        }
+                    }
+                    payload.regionOverlays.forEach { ov ->
+                        val decoded = com.example.domain.AtlasOverlayCodec.decode(ov.encodedOverlays)
+                        com.example.data.AtlasOverlayStore.save(getApplication(), ov.regionId, decoded)
+                    }
+                    payload.chronicle.forEach { c ->
+                        val kind = runCatching { com.example.domain.ChronicleEventKind.valueOf(c.tag) }
+                            .getOrDefault(com.example.domain.ChronicleEventKind.DISCOVERY)
+                        repository.logChronicleEntry(
+                            com.example.domain.WorldChronicleEntry(
+                                worldId = activeWorldId.value ?: "default",
+                                regionId = c.regionId,
+                                kind = kind,
+                                title = c.title,
+                                detail = c.body,
+                                createdAt = c.createdAt
+                            )
+                        )
+                    }
+                    payload.factions.forEach { f ->
+                        repository.saveFaction(
+                            com.example.domain.FactionStateModel(
+                                id = f.id,
+                                worldId = f.regionId.ifBlank { activeWorldId.value ?: "default" },
+                                name = f.name,
+                                colorArgb = 0xFF38BDF8L,
+                                ethos = f.notes,
+                                strength = f.reputation,
+                                relation = f.standing
+                            )
+                        )
+                    }
                     val extras = buildList {
                         if (payload.wallet != null) add("wallet")
+                        if (payload.partyVitals != null) add("vitals")
+                        if (payload.campaignSettings != null) add("settings")
                         if (payload.livingDex.isNotEmpty()) add("${payload.livingDex.size} dex")
                         if (payload.leagueNodes.isNotEmpty()) add("${payload.leagueNodes.size} league")
                         if (payload.pcBox.isNotEmpty()) add("${payload.pcBox.size} box")
                         if (payload.nuzlockeRuns.isNotEmpty()) add("${payload.nuzlockeRuns.size} run(s)")
+                        if (payload.chronicle.isNotEmpty()) add("${payload.chronicle.size} chronicle")
                     }
                     val extrasNote = if (extras.isNotEmpty()) " + ${extras.joinToString(", ")}" else ""
                     val dropNote = if (droppedMembers > 0) " ($droppedMembers over-cap skipped)" else ""
@@ -1757,9 +1942,12 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
         }
         matchOutcomeTracker.recordIfFirstCompletion(next.winner, next.sideB.roster)?.let { outcome ->
             recordBattleOutcome(won = outcome.won, kos = outcome.opponentKos)
-            val earned = if (outcome.awardedDollars > 0) sessionWalletStore.earnDollars(outcome.awardedDollars) else 0
+            val diffPreset = campaignSettingsStore.state.value.difficulty
+            val scaledPrize = com.example.domain.NuzlockeEnforcementEngine.scalePayout(outcome.awardedDollars, diffPreset)
+            val earned = if (scaledPrize > 0) sessionWalletStore.earnDollars(scaledPrize) else 0
             _lastBattleOutcome.value = outcome.copy(awardedDollars = earned)
             _sessionResultRecorded.value = null
+            _postBattleLoot.value = if (earned > 0) listOf("+$${earned}") else emptyList()
             outcome.unlockedBadge?.let { badge ->
                 unlockGymBadge(badge)
             }
@@ -1827,8 +2015,9 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
         isTrainerBattle: Boolean,
         isBossOrGym: Boolean
     ) {
+        val settings = campaignSettingsStore.state.value
         val avgFoeLv = if (sideBRoster.isNotEmpty()) sideBRoster.map { it.level }.average().toInt().coerceAtLeast(1) else 10
-        val xpPool = if (won) {
+        val rawXpPool = if (won) {
             com.example.domain.XpAndEvolutionEngine.computeBattleXpReward(
                 defeatedAvgLevel = avgFoeLv,
                 defeatedCount = sideBRoster.size.coerceAtLeast(1),
@@ -1836,13 +2025,17 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                 isBossOrGym = isBossOrGym
             )
         } else 0
+        val xpPool = if (rawXpPool > 0) com.example.domain.NuzlockeEnforcementEngine.scaleXp(rawXpPool, settings.difficulty) else 0
 
         val ppUpdates = HashMap<String, Int>()
         var anyLevelUp = false
         val newEvoPrompts = mutableListOf<com.example.domain.PendingEvolutionPrompt>()
+        val newMovePrompts = mutableListOf<com.example.domain.PendingMoveLearnPrompt>()
+        val summaryRows = mutableListOf<com.example.ui.components.PostBattleMemberSummary>()
         val vitalsSnap = partyVitalsStore.state.value
 
         viewModelScope.launch {
+            val activeRun = repository.getActiveNuzlockeRunSnapshot()
             sideARoster.forEachIndexed { idx, unit ->
                 val member = activeTeam.members.firstOrNull { it.pokemonId == unit.pokemonId && it.slotOrder == idx }
                     ?: activeTeam.members.firstOrNull { it.pokemonId == unit.pokemonId }
@@ -1851,7 +2044,26 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                 unit.moves.forEach { m ->
                     ppUpdates[com.example.data.PartyVitalsStore.ppKey(member.id, m.apiName)] = m.currentPp.coerceIn(0, m.maxPp)
                 }
-                val newHp = unit.currentHp.coerceIn(0, member.calculatedStats.hp.coerceAtLeast(1))
+                val maxHp = member.calculatedStats.hp.coerceAtLeast(1)
+                val newHp = unit.currentHp.coerceIn(0, maxHp)
+                val sentToGrave = com.example.domain.NuzlockeEnforcementEngine.shouldSendToGraveyard(
+                    hpAfterBattle = newHp,
+                    isNuzlockeActive = activeRun != null,
+                    rules = settings.nuzlockeRules
+                )
+                if (sentToGrave) {
+                    repository.upsertPcBoxEntry(
+                        com.example.domain.PcBoxEntry(
+                            pokemonId = member.pokemonId,
+                            speciesName = member.speciesName,
+                            nickname = member.nickname.ifBlank { member.speciesName },
+                            level = member.level,
+                            isShiny = member.isShiny,
+                            boxName = "Graveyard",
+                            notes = "Fainted in battle (auto-archived by Nuzlocke rule)."
+                        )
+                    )
+                }
                 // Strict survival: fainted stays 0 HP; XP only awarded to living party members on win
                 if (won && newHp > 0 && xpPool > 0) {
                     val share = if (idx == 0) xpPool else (xpPool * 0.65).toInt().coerceAtLeast(15)
@@ -1864,6 +2076,8 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                         dismissedEvoLevel = vitalsSnap.dismissedEvoLevels[member.id]
                     )
                     partyVitalsStore.setMemberXp(member.id, res.newXp)
+                    var unlockedMoveLabel: String? = null
+                    var canEvo = false
                     if (res.levelsGained > 0) {
                         anyLevelUp = true
                         val oldStats = MainlineMechanics.calculateStats(
@@ -1876,7 +2090,26 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                         repository.updateTeamMember(
                             member.copy(level = res.newLevel, currentHp = (newHp + hpBoost).coerceIn(1, newStats.hp))
                         )
+                        val unlockedMoves = com.example.domain.EvolutionAndMoveLearnEngine.findNewMovesUnlocked(
+                            speciesId = member.pokemonId,
+                            oldLevel = member.level,
+                            newLevel = res.newLevel,
+                            existingMoves = member.moveApiNames
+                        )
+                        unlockedMoves.forEach { ml ->
+                            unlockedMoveLabel = ml.displayName
+                            newMovePrompts += com.example.domain.PendingMoveLearnPrompt(
+                                teamId = member.teamId,
+                                memberId = member.id,
+                                nickname = member.nickname.ifBlank { member.speciesName },
+                                level = res.newLevel,
+                                newMoveApiName = ml.moveApiName,
+                                newMoveDisplayName = ml.displayName,
+                                currentMoves = member.moveApiNames
+                            )
+                        }
                         res.evolutionCandidate?.let { cand ->
+                            canEvo = true
                             val evolvedBase = com.example.domain.XpAndEvolutionEngine.estimateEvolvedBaseStats(member.baseStats)
                             val evoStats = MainlineMechanics.calculateStats(
                                 evolvedBase, member.ivs, member.evs, res.newLevel, member.nature, cand.toSpeciesId
@@ -1898,11 +2131,40 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         repository.updateMemberHp(member.id, newHp)
                     }
+                    val curFloor = com.example.domain.XpAndEvolutionEngine.defaultXpFor(res.newLevel)
+                    val nextCeil = com.example.domain.XpAndEvolutionEngine.defaultXpFor((res.newLevel + 1).coerceAtMost(100))
+                    val xpProg = if (nextCeil > curFloor) ((res.newXp - curFloor).toFloat() / (nextCeil - curFloor)).coerceIn(0f, 1f) else 1f
+                    summaryRows += com.example.ui.components.PostBattleMemberSummary(
+                        name = member.nickname.ifBlank { member.speciesName },
+                        level = res.newLevel,
+                        xpGain = share,
+                        xpProgress = xpProg,
+                        currentHp = newHp,
+                        maxHp = maxHp,
+                        leveledUp = res.levelsGained > 0,
+                        canEvolve = canEvo,
+                        newMoveName = unlockedMoveLabel,
+                        sentToGraveyard = sentToGrave
+                    )
                 } else {
                     repository.updateMemberHp(member.id, newHp)
+                    val curXp = vitalsSnap.memberXp[member.id] ?: com.example.domain.XpAndEvolutionEngine.defaultXpFor(member.level)
+                    val curFloor = com.example.domain.XpAndEvolutionEngine.defaultXpFor(member.level)
+                    val nextCeil = com.example.domain.XpAndEvolutionEngine.defaultXpFor((member.level + 1).coerceAtMost(100))
+                    val xpProg = if (nextCeil > curFloor) ((curXp - curFloor).toFloat() / (nextCeil - curFloor)).coerceIn(0f, 1f) else 1f
+                    summaryRows += com.example.ui.components.PostBattleMemberSummary(
+                        name = member.nickname.ifBlank { member.speciesName },
+                        level = member.level,
+                        xpGain = 0,
+                        xpProgress = xpProg,
+                        currentHp = newHp,
+                        maxHp = maxHp,
+                        sentToGraveyard = sentToGrave
+                    )
                 }
             }
             partyVitalsStore.setMovePpBatch(ppUpdates)
+            _postBattleSummaries.value = summaryRows
             if (anyLevelUp) playSfx(com.example.domain.DsSfxType.LEVEL_UP_CHIME)
             if (newEvoPrompts.isNotEmpty()) {
                 evolutionQueue.addAll(newEvoPrompts)
@@ -1910,7 +2172,38 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                     _pendingEvolution.value = evolutionQueue.removeFirstOrNull()
                 }
             }
+            if (newMovePrompts.isNotEmpty()) {
+                moveLearnQueue.addAll(newMovePrompts)
+                if (_pendingMoveLearn.value == null && _pendingEvolution.value == null) {
+                    _pendingMoveLearn.value = moveLearnQueue.removeFirstOrNull()
+                }
+            }
         }
+    }
+
+    fun confirmMoveLearn(slotIndex: Int) {
+        val prompt = _pendingMoveLearn.value ?: return
+        viewModelScope.launch {
+            val team = teams.value.firstOrNull { it.id == prompt.teamId }
+            val member = team?.members?.firstOrNull { it.id == prompt.memberId }
+            if (member != null) {
+                val updated = member.moveApiNames.toMutableList()
+                if (slotIndex in updated.indices) {
+                    updated[slotIndex] = prompt.newMoveApiName
+                } else if (updated.size < 4) {
+                    updated.add(prompt.newMoveApiName)
+                }
+                repository.updateTeamMember(member.copy(moveApiNames = updated.take(4)))
+                _snackbarMessage.value = "${prompt.nickname} learned ${prompt.newMoveDisplayName}!"
+            }
+            _pendingMoveLearn.value = moveLearnQueue.removeFirstOrNull()
+        }
+    }
+
+    fun skipMoveLearn() {
+        val prompt = _pendingMoveLearn.value ?: return
+        _snackbarMessage.value = "${prompt.nickname} did not learn ${prompt.newMoveDisplayName}."
+        _pendingMoveLearn.value = moveLearnQueue.removeFirstOrNull()
     }
 
     fun confirmEvolution(prompt: com.example.domain.PendingEvolutionPrompt) {
@@ -1942,14 +2235,22 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
                 )
                 _snackbarMessage.value = "Congratulations! ${prompt.fromSpeciesName} evolved into ${prompt.toSpeciesName}!"
             }
-            _pendingEvolution.value = evolutionQueue.removeFirstOrNull()
+            val nextEvo = evolutionQueue.removeFirstOrNull()
+            _pendingEvolution.value = nextEvo
+            if (nextEvo == null && _pendingMoveLearn.value == null) {
+                _pendingMoveLearn.value = moveLearnQueue.removeFirstOrNull()
+            }
         }
     }
 
     fun cancelEvolution(prompt: com.example.domain.PendingEvolutionPrompt) {
         partyVitalsStore.dismissEvolutionAtLevel(prompt.memberId, prompt.level)
         _snackbarMessage.value = "Stopped ${prompt.fromSpeciesName}'s evolution."
-        _pendingEvolution.value = evolutionQueue.removeFirstOrNull()
+        val nextEvo = evolutionQueue.removeFirstOrNull()
+        _pendingEvolution.value = nextEvo
+        if (nextEvo == null && _pendingMoveLearn.value == null) {
+            _pendingMoveLearn.value = moveLearnQueue.removeFirstOrNull()
+        }
     }
 
     fun undoLastTurn() {
@@ -2326,15 +2627,29 @@ class DexTacticsViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         viewModelScope.launch {
-            repository.healEntireTeam(target)
-            partyVitalsStore.restoreAllPpForMembers(target.members.map { it.id })
+            val activeRun = repository.getActiveNuzlockeRunSnapshot()
+            val rules = campaignSettingsStore.state.value.nuzlockeRules
+            val protectFallen = activeRun != null && rules.enforcePermadeath
+            if (protectFallen) {
+                val living = target.members.filter { it.currentHp > 0 }
+                living.forEach { m ->
+                    repository.updateMemberHp(m.id, m.calculatedStats.hp.coerceAtLeast(1))
+                }
+                partyVitalsStore.restoreAllPpForMembers(living.map { it.id })
+                val fallenCount = target.members.size - living.size
+                val note = if (fallenCount > 0) " ($fallenCount fallen kept in Graveyard)" else ""
+                _snackbarMessage.value = "Healed living members at $townTitle$note."
+            } else {
+                repository.healEntireTeam(target)
+                partyVitalsStore.restoreAllPpForMembers(target.members.map { it.id })
+                _snackbarMessage.value = "${target.name} fully healed (HP & PP) at $townTitle!"
+            }
             playSfx(com.example.domain.DsSfxType.HEAL_CHIME)
             logChronicle(
                 com.example.domain.ChronicleEventKind.CAMP,
                 "Rested at $townTitle",
-                "${target.name} fully restored (HP, status & PP) at the Pokémon Center."
+                "${target.name} restored at the Pokémon Center."
             )
-            _snackbarMessage.value = "${target.name} fully healed (HP & PP) at $townTitle!"
         }
     }
 

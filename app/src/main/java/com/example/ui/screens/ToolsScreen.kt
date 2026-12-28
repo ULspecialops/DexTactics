@@ -199,6 +199,10 @@ fun ToolsScreen(
     onChallengeLeagueNode: (com.example.domain.GymLeagueNodeModel) -> Unit = {},
     onToggleLeagueCleared: (com.example.domain.GymLeagueNodeModel) -> Unit = {},
     onApplyOptimizedEvsToMember: (com.example.domain.TeamMemberModel, com.example.domain.StatsBlock) -> Unit = { _, _ -> },
+    campaignSettings: com.example.domain.CampaignSettings = com.example.domain.CampaignSettings(),
+    onSelectDifficulty: (com.example.domain.CampaignDifficulty) -> Unit = {},
+    onUpdateNuzlockeRules: ((com.example.domain.NuzlockeRules) -> com.example.domain.NuzlockeRules) -> Unit = {},
+    onUpdateAudio: ((com.example.domain.AudioMixerSettings) -> com.example.domain.AudioMixerSettings) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize().background(ObsidianBg)) {
@@ -275,19 +279,31 @@ fun ToolsScreen(
                 onSetLivingDexBatch = onSetLivingDexBatch,
                 onJumpToHabitat = onJumpToHabitat
             )
-            ToolsTab.LEAGUE -> NuzlockeAndLeagueSection(
-                allPokemon = allPokemon,
-                runs = nuzlockeRuns,
-                encounters = nuzlockeEncounters,
-                leagueNodes = gymLeagueNodes,
-                activeRegionName = activeRegionName,
-                onSaveRun = onSaveNuzlockeRun,
-                onDeleteRun = onDeleteNuzlockeRun,
-                onSaveEncounter = onSaveNuzlockeEncounter,
-                onDeleteEncounter = onDeleteNuzlockeEncounter,
-                onChallengeLeagueNode = onChallengeLeagueNode,
-                onToggleLeagueCleared = onToggleLeagueCleared
-            )
+            ToolsTab.LEAGUE -> Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    com.example.ui.components.CampaignDifficultyCard(
+                        difficulty = campaignSettings.difficulty,
+                        nuzlockeRules = campaignSettings.nuzlockeRules,
+                        onSelectDifficulty = onSelectDifficulty,
+                        onUpdateNuzlockeRules = onUpdateNuzlockeRules
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    NuzlockeAndLeagueSection(
+                        allPokemon = allPokemon,
+                        runs = nuzlockeRuns,
+                        encounters = nuzlockeEncounters,
+                        leagueNodes = gymLeagueNodes,
+                        activeRegionName = activeRegionName,
+                        onSaveRun = onSaveNuzlockeRun,
+                        onDeleteRun = onDeleteNuzlockeRun,
+                        onSaveEncounter = onSaveNuzlockeEncounter,
+                        onDeleteEncounter = onDeleteNuzlockeEncounter,
+                        onChallengeLeagueNode = onChallengeLeagueNode,
+                        onToggleLeagueCleared = onToggleLeagueCleared
+                    )
+                }
+            }
             ToolsTab.CALC -> DamageCalcSection(
                 attacker = compareA,
                 defender = compareB,
@@ -379,22 +395,32 @@ fun ToolsScreen(
                 onInspectMove = onInspectMove,
                 onClearMove = onClearMove
             )
-            ToolsTab.EXTRAS -> ExtrasSection(
-                allPokemon = allPokemon,
-                teams = teams,
-                replays = replays,
-                shinyMode = shinyMode,
-                darkTheme = darkTheme,
-                largeText = largeText,
-                colorBlindTypes = colorBlindTypes,
-                onToggleDarkTheme = onToggleDarkTheme,
-                onToggleLargeText = onToggleLargeText,
-                onToggleColorBlindTypes = onToggleColorBlindTypes,
-                onPlayPuzzle = onPlayPuzzle,
-                onAddDraftToBattle = onAddDraftToBattle,
-                onExportBackupJson = onExportBackupJson,
-                onImportBackupJson = onImportBackupJson
-            )
+            ToolsTab.EXTRAS -> Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    com.example.ui.components.AudioMixerPanel(
+                        audio = campaignSettings.audio,
+                        onUpdateAudio = onUpdateAudio
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    ExtrasSection(
+                        allPokemon = allPokemon,
+                        teams = teams,
+                        replays = replays,
+                        shinyMode = shinyMode,
+                        darkTheme = darkTheme,
+                        largeText = largeText,
+                        colorBlindTypes = colorBlindTypes,
+                        onToggleDarkTheme = onToggleDarkTheme,
+                        onToggleLargeText = onToggleLargeText,
+                        onToggleColorBlindTypes = onToggleColorBlindTypes,
+                        onPlayPuzzle = onPlayPuzzle,
+                        onAddDraftToBattle = onAddDraftToBattle,
+                        onExportBackupJson = onExportBackupJson,
+                        onImportBackupJson = onImportBackupJson
+                    )
+                }
+            }
         }
     }
 }

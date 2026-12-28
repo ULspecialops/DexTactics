@@ -93,6 +93,8 @@ internal fun AtlasLayersSheet(
     onCycleArtStyle: () -> Unit,
     onOpenPerfDialog: () -> Unit,
     onToggleAmbientAudio: () -> Unit,
+    audioSettings: com.example.domain.AudioMixerSettings? = null,
+    onUpdateAudio: (((com.example.domain.AudioMixerSettings) -> com.example.domain.AudioMixerSettings) -> Unit)? = null,
     onResetZoom: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -324,6 +326,12 @@ internal fun AtlasLayersSheet(
                         onClick = onToggleAmbientAudio,
                         modifier = Modifier.fillMaxWidth().testTag("atlas_ambient_audio_toggle")
                     )
+                    if (audioSettings != null && onUpdateAudio != null) {
+                        com.example.ui.components.AudioMixerPanel(
+                            audio = audioSettings,
+                            onUpdateAudio = onUpdateAudio
+                        )
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(TacticalBorder))

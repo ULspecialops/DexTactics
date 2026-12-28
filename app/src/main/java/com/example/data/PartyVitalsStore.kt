@@ -121,6 +121,10 @@ class PartyVitalsStore(context: Context) {
         persistLocked(cur.copy(ambientAudioEnabled = enabled))
     }
 
+    fun replaceAll(snapshot: PartyVitalsSnapshot) = synchronized(lock) {
+        persistLocked(snapshot)
+    }
+
     companion object {
         private const val PREFS_NAME = "dextactics_party_vitals"
         private const val KEY_MOVE_PP = "member_move_pp"

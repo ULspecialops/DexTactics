@@ -3,17 +3,22 @@ name: Build APK
 on:
   push:
     branches: ["main", "master"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build & Verify Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -25,26 +30,40 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & accept licenses
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
 
+      - name: Accept Android SDK licenses & install API 37
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_HOME / ANDROID_SDK_ROOT is not set."
+            exit 1
+          fi
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0" \
+            || sdkmanager --sdk_root="$SDK_ROOT" "platforms;android-37" "build-tools;37.0.0"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: wrapper
 
       - name: Prepare environment & debug keystore
         shell: bash
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             else
               keytool -genkeypair -noprompt \
                 -keystore debug.keystore \
@@ -59,7 +78,7 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -69,13 +88,57 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: Run Unit & UI Smoke Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --console=plain
 
-      - name: Check Release R8 Shrinking (non-blocking)
-        continue-on-error: true
-        run: ./gradlew :app:minifyReleaseWithR8 --no-daemon --stacktrace
+      - name: Build Signed Release APK
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="${RUNNER_TEMP}/upload-key.jks"
+          trap 'rm -f "$KS_PATH"' EXIT
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+            if ! keytool -list -keystore "$KS_PATH" -storepass "$SECRET_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+              echo "::error::Release keystore does not contain expected alias 'upload' or STORE_PASSWORD is invalid."
+              exit 1
+            fi
+            export KEYSTORE_PATH="$KS_PATH"
+            export STORE_PASSWORD="$SECRET_STORE_PASSWORD"
+            export KEY_PASSWORD="$SECRET_KEY_PASSWORD"
+            echo "Signing release APK with repository keystore (alias: upload)."
+          else
+            CI_TEMP_PASS="dextactics-ci-temp"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_PATH" \
+              -storepass "$CI_TEMP_PASS" \
+              -keypass "$CI_TEMP_PASS" \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=DexTactics CI,O=DexTactics,C=US"
+            export KEYSTORE_PATH="$KS_PATH"
+            export STORE_PASSWORD="$CI_TEMP_PASS"
+            export KEY_PASSWORD="$CI_TEMP_PASS"
+            echo "::notice title=Ephemeral Release Signing Key::Secrets KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD (alias 'upload') are not configured. Signed with a temporary CI keystore for sideloading/testing only."
+          fi
+
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace --console=plain -x lintVitalRelease
+
+      - name: Upload Signed Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dextactics-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Run Android Lint (non-blocking)
         continue-on-error: true
-        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace --console=plain

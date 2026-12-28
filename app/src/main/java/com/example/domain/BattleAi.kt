@@ -99,6 +99,12 @@ object BattleAi {
                     hasTailwind = mySide.tailwindTurns > 0,
                     isParalyzed = unit.status == MajorStatus.PARALYSIS
                 )
+                val oppHealthyCount = oppSide.roster.count { !it.isFainted }
+                val myHealthyCount = mySide.roster.count { !it.isFainted }
+                val myMaxPower = mySide.roster.filter { !it.isFainted }.maxOfOrNull {
+                    it.stats.atk + it.stats.spa + it.stats.spe
+                } ?: 0
+                val isAce = myHealthyCount >= 2 && (unit.stats.atk + unit.stats.spa + unit.stats.spe) >= myMaxPower
 
                 // Assess incoming threat & 4x threat in a single zero-alloc pass across active foes
                 var worstIncomingPct = 0.0
@@ -140,11 +146,11 @@ object BattleAi {
                             spec.healFraction > 0.0 && hpRatio < 0.52 && worstIncomingPct < hpRatio * 100.0 -> 148.0
                             spec.isBellyDrum && hpRatio > 0.65 && worstIncomingPct < 45.0 -> 115.0
                             spec.statChanges.any { sc -> sc.targetSelf && sc.stages >= 2 && unit.stageFor(sc.stat) < 6 } && hpRatio > 0.65 && worstIncomingPct < 55.0 -> 98.0
-                            spec.protectKind != ProtectKind.NONE && unit.consecutiveProtectCount == 0 && (unit.status == MajorStatus.TOXIC || hpRatio < 0.35 || foeHas4xThreat) -> 68.0
-                            spec.clearsOwnHazards && mySide.hazards.hasAny -> 88.0
-                            spec.clearsAllHazardsAndScreens && (mySide.hazards.hasAny || oppSide.reflectTurns > 0 || oppSide.lightScreenTurns > 0) -> 85.0
-                            spec.hazardToSet == "SR" && !oppSide.hazards.stealthRock && state.field.turnNumber <= 3 -> 82.0
-                            spec.hazardToSet == "WEB" && !oppSide.hazards.stickyWeb && state.field.turnNumber <= 3 -> 78.0
+                            spec.protectKind != ProtectKind.NONE && unit.consecutiveProtectCount == 0 && (unit.status == MajorStatus.TOXIC || hpRatio < 0.35 || foeHas4xThreat || (isAce && state.field.turnNumber == 1)) -> 74.0
+                            spec.clearsOwnHazards && mySide.hazards.hasAny -> if (myHealthyCount >= 3) 104.0 else 88.0
+                            spec.clearsAllHazardsAndScreens && (mySide.hazards.hasAny || oppSide.reflectTurns > 0 || oppSide.lightScreenTurns > 0) -> if (myHealthyCount >= 3) 100.0 else 85.0
+                            spec.hazardToSet == "SR" && !oppSide.hazards.stealthRock && oppHealthyCount >= 2 -> if (state.field.turnNumber <= 3) 114.0 else 92.0
+                            spec.hazardToSet == "WEB" && !oppSide.hazards.stickyWeb && oppHealthyCount >= 2 -> if (state.field.turnNumber <= 3) 108.0 else 86.0
                             spec.screenToSet == "REF" && mySide.reflectTurns == 0 && hpRatio > 0.55 -> 72.0
                             spec.screenToSet == "LS" && mySide.lightScreenTurns == 0 && hpRatio > 0.55 -> 72.0
                             spec.setsTailwind && mySide.tailwindTurns == 0 && !movesFirst -> 86.0
@@ -253,9 +259,10 @@ object BattleAi {
                                 if (p > candOffense) candOffense = p
                             }
                         }
-                        // Only switch if candidate takes significantly less damage and poses threat
+                        // Only switch if candidate takes significantly less damage and poses threat (extra bonus to preserve ace)
                         if (incomingOnCand + 22.0 < worstIncomingPct) {
-                            val swScore = (worstIncomingPct - incomingOnCand) + (candOffense * 0.45) - (srChip * 100.0 / candidate.maxHp) + 32.0
+                            val aceBonus = if (isAce && worstIncomingPct >= 75.0) 18.0 else 0.0
+                            val swScore = (worstIncomingPct - incomingOnCand) + (candOffense * 0.45) - (srChip * 100.0 / candidate.maxHp) + 32.0 + aceBonus
                             if (swScore > bestSwitchScore) {
                                 bestSwitchScore = swScore
                                 bestSwitchIdx = bIdx

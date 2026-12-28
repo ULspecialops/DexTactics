@@ -186,6 +186,8 @@ fun DexTacticsApp(
     val subScreen by viewModel.subScreen.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingEvolution by viewModel.pendingEvolution.collectAsStateWithLifecycle()
+    val pendingMoveLearn by viewModel.pendingMoveLearn.collectAsStateWithLifecycle()
+    val pendingBackupInspection by viewModel.pendingBackupInspection.collectAsStateWithLifecycle()
     val shinyMode by viewModel.shinyMode.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -286,6 +288,24 @@ fun DexTacticsApp(
             shinyMode = shinyMode,
             onConfirm = viewModel::confirmEvolution,
             onCancel = viewModel::cancelEvolution
+        )
+    }
+
+    if (pendingEvolution == null) {
+        pendingMoveLearn?.let { movePrompt ->
+            com.example.ui.components.MoveLearnDialog(
+                prompt = movePrompt,
+                onReplaceSlot = viewModel::confirmMoveLearn,
+                onSkip = viewModel::skipMoveLearn
+            )
+        }
+    }
+
+    pendingBackupInspection?.let { summary ->
+        com.example.ui.components.BackupPreviewDialog(
+            summary = summary,
+            onConfirmRestore = viewModel::confirmPendingBackupRestore,
+            onDismiss = viewModel::dismissBackupPreview
         )
     }
 }
@@ -447,6 +467,9 @@ private fun BattleTabHost(viewModel: DexTacticsViewModel) {
     val lastBattleOutcome by viewModel.lastBattleOutcome.collectAsStateWithLifecycle()
     val sessionResultRecorded by viewModel.sessionResultRecorded.collectAsStateWithLifecycle()
     val sessionWallet by viewModel.sessionWallet.collectAsStateWithLifecycle()
+    val postBattleSummaries by viewModel.postBattleSummaries.collectAsStateWithLifecycle()
+    val postBattleLoot by viewModel.postBattleLoot.collectAsStateWithLifecycle()
+    val campaignSettings by viewModel.campaignSettings.collectAsStateWithLifecycle()
 
     BattleScreen(
         arenaState = arenaState,
@@ -494,7 +517,12 @@ private fun BattleTabHost(viewModel: DexTacticsViewModel) {
         onRecordWildResult = viewModel::recordBattleEncounterResult,
         sessionWallet = sessionWallet,
         onThrowBagBall = { viewModel.throwBagBallInBattle(it) },
-        onUseBagMedicine = viewModel::useBagMedicineInBattle
+        onUseBagMedicine = viewModel::useBagMedicineInBattle,
+        partySummaries = postBattleSummaries,
+        lootLabels = postBattleLoot,
+        difficultyBadge = campaignSettings.difficulty.shortLabel,
+        battleMusicEnabled = campaignSettings.audio.battleMusicEnabled,
+        battleMusicVolume = campaignSettings.audio.musicVolume
     )
 }
 
@@ -519,6 +547,7 @@ private fun AtlasTabHost(viewModel: DexTacticsViewModel) {
     val nuzlockeRuns by viewModel.nuzlockeRuns.collectAsStateWithLifecycle()
     val nuzlockeEncounters by viewModel.nuzlockeEncounters.collectAsStateWithLifecycle()
     val partyVitals by viewModel.partyVitals.collectAsStateWithLifecycle()
+    val campaignSettings by viewModel.campaignSettings.collectAsStateWithLifecycle()
     val trainerProfile by viewModel.trainerProfile.collectAsStateWithLifecycle()
     val rivalArcStage = partyVitals.rivalArcStages[activeWorldId.orEmpty()] ?: 0
 
@@ -592,8 +621,13 @@ private fun AtlasTabHost(viewModel: DexTacticsViewModel) {
         onToggleGmInfiniteMoney = viewModel::setGmInfiniteMoney,
         onGrantDollars = { amt -> viewModel.grantPokeDollars(amt, "Atlas Party") },
         onThrowWildBall = viewModel::throwBallAtWildEncounter,
-        ambientAudioEnabled = partyVitals.ambientAudioEnabled,
-        onToggleAmbientAudio = { viewModel.setAmbientAudioEnabled(!partyVitals.ambientAudioEnabled) },
+        ambientAudioEnabled = campaignSettings.audio.ambientEnabled,
+        onToggleAmbientAudio = { viewModel.setAmbientAudioEnabled(!campaignSettings.audio.ambientEnabled) },
+        audioSettings = campaignSettings.audio,
+        onUpdateAudio = viewModel::updateAudioMixer,
+        campaignDifficulty = campaignSettings.difficulty,
+        defeatedTrainerIds = campaignSettings.defeatedTrainerIds,
+        onMarkTrainerDefeated = viewModel::markAtlasTrainerDefeated,
         rivalArcStage = rivalArcStage,
         sfxEnabled = trainerProfile.badgeChimeEnabled
     )
@@ -638,6 +672,7 @@ private fun ToolsTabHost(viewModel: DexTacticsViewModel) {
     val shinyHunts by viewModel.shinyHunts.collectAsStateWithLifecycle()
     val gymLeagueNodes by viewModel.gymLeagueNodes.collectAsStateWithLifecycle()
     val sessionWallet by viewModel.sessionWallet.collectAsStateWithLifecycle()
+    val campaignSettings by viewModel.campaignSettings.collectAsStateWithLifecycle()
     val ttrpgWorlds by viewModel.ttrpgWorlds.collectAsStateWithLifecycle()
     val activeWorldId by viewModel.activeWorldId.collectAsStateWithLifecycle()
     val activeRegionId by viewModel.activeRegionId.collectAsStateWithLifecycle()
@@ -696,7 +731,7 @@ private fun ToolsTabHost(viewModel: DexTacticsViewModel) {
             viewModel.selectTab(MainTab.BATTLE)
         },
         onExportBackupJson = viewModel::exportBackupJson,
-        onImportBackupJson = viewModel::importBackupJson,
+        onImportBackupJson = viewModel::inspectBackupJson,
         pcBoxEntries = pcBoxEntries,
         trainerProfile = trainerProfile,
         expeditionLog = expeditionLog,
@@ -754,7 +789,11 @@ private fun ToolsTabHost(viewModel: DexTacticsViewModel) {
         onDeleteShinyHunt = viewModel::deleteShinyHunt,
         onChallengeLeagueNode = viewModel::challengeLeagueNode,
         onToggleLeagueCleared = viewModel::toggleLeagueNodeCleared,
-        onApplyOptimizedEvsToMember = viewModel::applyOptimizedEvsToMember
+        onApplyOptimizedEvsToMember = viewModel::applyOptimizedEvsToMember,
+        campaignSettings = campaignSettings,
+        onSelectDifficulty = viewModel::setCampaignDifficulty,
+        onUpdateNuzlockeRules = viewModel::updateNuzlockeRules,
+        onUpdateAudio = viewModel::updateAudioMixer
     )
 }
 

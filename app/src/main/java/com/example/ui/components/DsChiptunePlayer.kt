@@ -52,6 +52,8 @@ object DsChiptunePlayer {
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
                 try {
+                    AudioMixer.duckBriefly(380L)
+                    track.setVolume(AudioMixer.sfxVolume.coerceIn(0f, 1f))
                     track.write(pcm, 0, pcm.size)
                     track.play()
                     val waitMs = ((pcm.size * 1000L) / DsChiptuneWaveform.SAMPLE_RATE) + 25L

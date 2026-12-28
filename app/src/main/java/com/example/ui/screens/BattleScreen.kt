@@ -213,8 +213,26 @@ fun BattleScreen(
     sessionWallet: com.example.domain.SessionWalletSnapshot = com.example.domain.SessionWalletSnapshot(),
     onThrowBagBall: (String) -> Unit = {},
     onUseBagMedicine: (itemKey: String, slotId: BattleSlotId, rosterIndex: Int) -> String = { _, _, _ -> "" },
+    partySummaries: List<com.example.ui.components.PostBattleMemberSummary> = emptyList(),
+    lootLabels: List<String> = emptyList(),
+    difficultyBadge: String? = null,
+    battleMusicEnabled: Boolean = false,
+    battleMusicVolume: Float = 0.24f,
     modifier: Modifier = Modifier
 ) {
+    if (arenaState.isBattleActive) {
+        val ctx = lastBattleOutcome?.encounterContext
+        val musicTrack = when {
+            ctx?.isDungeonBoss == true || ctx?.isGymChallenge == true -> com.example.domain.BattleMusicTrack.GYM_BOSS
+            ctx?.isWildEncounter == true -> com.example.domain.BattleMusicTrack.WILD
+            else -> com.example.domain.BattleMusicTrack.TRAINER
+        }
+        com.example.ui.components.BindBattleMusicLifecycle(
+            enabled = battleMusicEnabled,
+            trackKind = musicTrack,
+            volume = battleMusicVolume
+        )
+    }
     if (!arenaState.isBattleActive) {
         ArenaSetupLobby(
             arenaState = arenaState,
@@ -275,6 +293,9 @@ fun BattleScreen(
             onApplyGameMaster = onApplyGameMaster,
             onRematch = onStartBattle,
             lastBattleOutcome = lastBattleOutcome,
+            partySummaries = partySummaries,
+            lootLabels = lootLabels,
+            difficultyBadge = difficultyBadge,
             sessionResultRecorded = sessionResultRecorded,
             onRecordWildResult = onRecordWildResult,
             sessionWallet = sessionWallet,
@@ -831,6 +852,9 @@ private fun LiveBattleArena(
     onApplyGameMaster: (BattleArenaState) -> Unit,
     onRematch: () -> Unit,
     lastBattleOutcome: com.example.domain.RecordedBattleOutcome? = null,
+    partySummaries: List<com.example.ui.components.PostBattleMemberSummary> = emptyList(),
+    lootLabels: List<String> = emptyList(),
+    difficultyBadge: String? = null,
     sessionResultRecorded: String? = null,
     onRecordWildResult: (String) -> Unit = {},
     sessionWallet: com.example.domain.SessionWalletSnapshot = com.example.domain.SessionWalletSnapshot(),
@@ -880,6 +904,7 @@ private fun LiveBattleArena(
     var activeFx by remember { mutableStateOf<BattleFxSpec?>(null) }
     var stageShakeX by remember { mutableStateOf(0f) }
     var blinkPulse by remember { mutableStateOf(false) }
+    var activeFlashIsCrit by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.animCue.sequence) {
         if (state.animCue.sequence > 0L) {
@@ -908,6 +933,7 @@ private fun LiveBattleArena(
                 reducedMotion = instant
             )
             activeFx = fxSpec
+            activeFlashIsCrit = isCrit
 
             try {
                 if (!instant) {
@@ -935,6 +961,7 @@ private fun LiveBattleArena(
             } finally {
                 activeFx = null
                 blinkPulse = false
+                activeFlashIsCrit = false
                 stageShakeX = 0f
                 shakeOffset.snapTo(0f)
                 lungeOffset.snapTo(0f)
@@ -1170,6 +1197,14 @@ private fun LiveBattleArena(
                                 HazardChipRow(state.sideA, SideABlue)
                             }
                         }
+                        if (blinkPulse && activeFx != null) {
+                            val flashTint = if (activeFlashIsCrit) Color.White else Color(activeFx?.accentHex ?: 0xFFFFFFFFL)
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(flashTint.copy(alpha = if (activeFlashIsCrit) 0.24f else 0.14f))
+                            )
+                        }
                     }
             }
         }
@@ -1236,7 +1271,10 @@ private fun LiveBattleArena(
                     com.example.ui.components.BattleSessionResultBar(
                         outcome = lastBattleOutcome,
                         recordedMessage = sessionResultRecorded,
-                        onRecordWildResult = onRecordWildResult
+                        onRecordWildResult = onRecordWildResult,
+                        partySummaries = partySummaries,
+                        lootLabels = lootLabels,
+                        difficultyBadge = difficultyBadge
                     )
                 }
             } else if (state.forcedSwitchSlots.isNotEmpty()) {
@@ -1676,12 +1714,17 @@ private fun BattleStageUnitPlate(
         animationSpec = tween(durationMillis = 65),
         label = "unit_hit_flash"
     )
+    val faintDrop by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (unit?.isFainted == true) 18f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "unit_faint_drop"
+    )
     Surface(
         shape = RoundedCornerShape(4.dp),
         color = TacticalSurface.copy(alpha = 0.94f),
         border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) accent else TacticalBorderBright),
         shadowElevation = 2.dp,
-        modifier = modifier.offset { IntOffset(offsetX.roundToInt(), 0) }
+        modifier = modifier.offset { IntOffset(offsetX.roundToInt(), faintDrop.roundToInt()) }
     ) {
         if (unit == null) {
             Box(modifier = Modifier.padding(10.dp), contentAlignment = Alignment.Center) {

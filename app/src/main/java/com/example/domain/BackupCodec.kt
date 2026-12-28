@@ -27,10 +27,21 @@ data class FullBackupPayload(
     val leagueNodes: List<GymLeagueNodeModel> = emptyList(),
     val pcBox: List<PcBoxEntry> = emptyList(),
     val nuzlockeRuns: List<NuzlockeRunModel> = emptyList(),
-    val nuzlockeEncounters: List<NuzlockeEncounterModel> = emptyList()
+    val nuzlockeEncounters: List<NuzlockeEncounterModel> = emptyList(),
+    val schemaVersion: Int = 2,
+    val partyVitals: BackupPartyVitalsSnapshot? = null,
+    val campaignSettings: CampaignSettings? = null,
+    val chronicle: List<BackupChronicleRecord> = emptyList(),
+    val factions: List<BackupFactionRecord> = emptyList(),
+    val dungeons: List<BackupDungeonRecord> = emptyList(),
+    val regionTokens: List<BackupRegionTokenRecord> = emptyList(),
+    val regionOverlays: List<BackupRegionOverlayRecord> = emptyList()
 )
 
 object BackupCodec {
+
+    const val SCHEMA_V1 = "dextactics-backup-v1"
+    const val SCHEMA_V2 = "dextactics-backup-v2"
 
     fun exportBackup(
         teams: List<TeamWithMembers>,
@@ -41,10 +52,17 @@ object BackupCodec {
         leagueNodes: List<GymLeagueNodeModel> = emptyList(),
         pcBox: List<PcBoxEntry> = emptyList(),
         nuzlockeRuns: List<NuzlockeRunModel> = emptyList(),
-        nuzlockeEncounters: List<NuzlockeEncounterModel> = emptyList()
+        nuzlockeEncounters: List<NuzlockeEncounterModel> = emptyList(),
+        partyVitals: BackupPartyVitalsSnapshot? = null,
+        campaignSettings: CampaignSettings? = null,
+        chronicle: List<BackupChronicleRecord> = emptyList(),
+        factions: List<BackupFactionRecord> = emptyList(),
+        dungeons: List<BackupDungeonRecord> = emptyList(),
+        regionTokens: List<BackupRegionTokenRecord> = emptyList(),
+        regionOverlays: List<BackupRegionOverlayRecord> = emptyList()
     ): String {
         val root = JSONObject()
-        root.put("schema", "dextactics-backup-v1")
+        root.put("schema", SCHEMA_V2)
         root.put("exportedAt", exportedAt)
 
         val teamsArr = JSONArray()
@@ -204,19 +222,50 @@ object BackupCodec {
             }
             root.put("nuzlockeEncounters", encArr)
         }
+        partyVitals?.let { root.put("partyVitals", BackupV2Extensions.writePartyVitals(it)) }
+        campaignSettings?.let { root.put("campaignSettings", BackupV2Extensions.writeCampaignSettings(it)) }
+        if (chronicle.isNotEmpty()) root.put("chronicle", BackupV2Extensions.writeChronicle(chronicle))
+        if (factions.isNotEmpty()) root.put("factions", BackupV2Extensions.writeFactions(factions))
+        if (dungeons.isNotEmpty()) root.put("dungeons", BackupV2Extensions.writeDungeons(dungeons))
+        if (regionTokens.isNotEmpty()) root.put("regionTokens", BackupV2Extensions.writeTokens(regionTokens))
+        if (regionOverlays.isNotEmpty()) root.put("regionOverlays", BackupV2Extensions.writeOverlays(regionOverlays))
         return root.toString(2)
+    }
+
+    fun inspectBackup(json: String): Result<BackupInspectionSummary> = importBackup(json).map { p ->
+        BackupInspectionSummary(
+            schema = if (p.schemaVersion >= 2) SCHEMA_V2 else SCHEMA_V1,
+            exportedAt = p.exportedAt,
+            teamsCount = p.teams.size,
+            replaysCount = p.replays.size,
+            livingDexCount = p.livingDex.size,
+            leagueNodesCount = p.leagueNodes.size,
+            pcBoxCount = p.pcBox.size,
+            nuzlockeRunsCount = p.nuzlockeRuns.size,
+            nuzlockeEncountersCount = p.nuzlockeEncounters.size,
+            hasWallet = p.wallet != null,
+            hasPartyVitals = p.partyVitals != null,
+            hasCampaignSettings = p.campaignSettings != null,
+            chronicleCount = p.chronicle.size,
+            factionsCount = p.factions.size,
+            dungeonsCount = p.dungeons.size,
+            tokensRegionsCount = p.regionTokens.size,
+            overlaysRegionsCount = p.regionOverlays.size
+        )
     }
 
     fun importBackup(json: String): Result<FullBackupPayload> = runCatching {
         val root = JSONObject(json)
         val schema = root.optString("schema", "")
-        if (schema.isNotEmpty() && schema != "dextactics-backup-v1") {
+        if (schema.isNotEmpty() && schema != SCHEMA_V1 && schema != SCHEMA_V2) {
             throw IllegalArgumentException("Unsupported backup schema: $schema")
         }
+        val schemaVersion = if (schema == SCHEMA_V2) 2 else 1
         require(
             root.has("teams") || root.has("replays") || root.has("wallet") ||
                 root.has("livingDex") || root.has("leagueNodes") || root.has("pcBox") ||
-                root.has("nuzlockeRuns")
+                root.has("nuzlockeRuns") || root.has("partyVitals") || root.has("campaignSettings") ||
+                root.has("chronicle") || root.has("factions") || root.has("dungeons")
         ) {
             "Backup JSON is missing recognized sections."
         }
@@ -435,7 +484,15 @@ object BackupCodec {
             leagueNodes = leagueNodes,
             pcBox = pcBox,
             nuzlockeRuns = nuzlockeRuns,
-            nuzlockeEncounters = nuzlockeEncounters
+            nuzlockeEncounters = nuzlockeEncounters,
+            schemaVersion = schemaVersion,
+            partyVitals = BackupV2Extensions.readPartyVitals(root.optJSONObject("partyVitals")),
+            campaignSettings = BackupV2Extensions.readCampaignSettings(root.optJSONObject("campaignSettings")),
+            chronicle = BackupV2Extensions.readChronicle(root.optJSONArray("chronicle")),
+            factions = BackupV2Extensions.readFactions(root.optJSONArray("factions")),
+            dungeons = BackupV2Extensions.readDungeons(root.optJSONArray("dungeons")),
+            regionTokens = BackupV2Extensions.readTokens(root.optJSONArray("regionTokens")),
+            regionOverlays = BackupV2Extensions.readOverlays(root.optJSONArray("regionOverlays"))
         )
     }
 
